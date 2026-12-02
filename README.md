@@ -23,6 +23,10 @@ fetches it if needed.
 uv sync
 ```
 
+Works the same on Windows, macOS and Linux; CI runs the tests and demos on all three. On
+Windows, use PowerShell, Command Prompt or Windows Terminal. Git Bash's default terminal
+(mintty) cannot hide typed passwords, so run `winpty uv run python -m ping …` there.
+
 ## Usage
 
 All state lives in `--home` (default `./ping_data`, git-ignored). The default is relative to the
