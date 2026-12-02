@@ -65,6 +65,13 @@ class TestSendAndRead:
             messaging.send(alice, "dave", "hi")
         assert not (alice.home / "mail").exists()
 
+    def test_send_to_user_without_certificate_says_so(self, env, alice):
+        env.signup("carol")                      # signed up, not approved yet
+        for peer in ("carol", "nobody"):
+            with pytest.raises(ValueError, match=f"{peer} has no certificate"):
+                messaging.send(alice, peer, "hi")
+        assert not (alice.home / "mail").exists()
+
     def test_open_empty_or_missing_conversation(self, alice, bob):
         assert messaging.open_conversation(alice, "bobby") == []
 
