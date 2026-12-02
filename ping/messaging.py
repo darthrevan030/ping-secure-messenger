@@ -1,6 +1,5 @@
 """KEM-DEM messaging: one ML-KEM-encrypted copy per reader, encrypt-then-sign envelope."""
 
-import datetime as dt
 import hashlib
 import hmac
 import json
@@ -10,8 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
-from cryptography.hazmat.primitives import hashes, serialization as ser
-from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -55,11 +53,11 @@ class Reject(Exception):
 
 def conv_dir(home, a: str, b: str) -> Path:
     x, y = sorted((util.valid_username(a), util.valid_username(b)))
-    return Path(home) / "mail" / f"{x}__{y}"
+    return mail_dir(home) / f"{x}__{y}"
 
 
-def _now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+def mail_dir(home) -> Path:
+    return Path(home) / "mail"
 
 
 def _commit(pt_salt: bytes, plaintext: bytes) -> str:
@@ -72,10 +70,6 @@ def _dem_key(shared: bytes, kem_ct: bytes, ek_der: bytes, header: dict) -> bytes
         + hashlib.sha256(util.canon(header)).digest()
     )
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(shared)
-
-
-def _spki(pub) -> bytes:
-    return pub.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
 
 
 def send(session: Session, peer: str, text: str) -> str:
@@ -91,10 +85,8 @@ def send(session: Session, peer: str, text: str) -> str:
         cert = pki.load_cert(session.home, peer, "kem")
     except FileNotFoundError:
         raise ValueError(f"{peer} has no certificate (unknown user, or not approved by the CA yet)") from None
-    pki.verify_chain(session.home, cert, "kem", peer, session.pinned_root_fp, _now())
-    peer_ek = cert.public_key()
-    if not isinstance(peer_ek, mlkem.MLKEM768PublicKey):
-        raise ValueError("recipient certificate does not hold an ML-KEM-768 key")
+    pki.verify_chain(session.home, cert, "kem", peer, session.pinned_root_fp, util.now())
+    peer_ek = cert.public_key()                     # verify_chain checked it is ML-KEM-768
     util.trace(f"verified {peer}'s KEM certificate chain (ML-DSA-65 / ML-DSA-87)")
 
     prior = [
@@ -111,17 +103,17 @@ def send(session: Session, peer: str, text: str) -> str:
     msg_id = os.urandom(16).hex()
     header = {
         "v": 1, "msg_id": msg_id, "seq": seq,
-        "sender": me, "recipient": peer, "ts": int(_now().timestamp()),
+        "sender": me, "recipient": peer, "ts": int(util.now().timestamp()),
         "sender_sign_fp": util.fingerprint(session.keys.sign_pub_der),
         "sender_kem_fp": util.fingerprint(session.keys.kem_pub_der),
-        "recipient_kem_fp": util.fingerprint(_spki(peer_ek)),
+        "recipient_kem_fp": util.fingerprint(util.spki(peer_ek)),
         "pt_commit": _commit(pt_salt, plaintext),
     }
 
     to = {}
     for reader, ek in ((peer, peer_ek), (me, session.keys.kem_priv.public_key())):
         shared, kem_ct = ek.encapsulate()
-        key = _dem_key(shared, kem_ct, _spki(ek), header)
+        key = _dem_key(shared, kem_ct, util.spki(ek), header)
         nonce = os.urandom(12)
         aad = util.canon({"header": header, "r": reader})
         ctext = AESGCM(key).encrypt(nonce, pt_salt + plaintext, aad)
@@ -196,13 +188,11 @@ def _open_one(session: Session, peer: str, path: Path) -> Message:
 
     try:  # 2. sender certificate chain, then its key against the header
         cert = pki.load_cert(session.home, h["sender"], "sign")
-        pki.verify_chain(session.home, cert, "sign", h["sender"], session.pinned_root_fp, _now())
+        pki.verify_chain(session.home, cert, "sign", h["sender"], session.pinned_root_fp, util.now())
     except (pki.ChainError, OSError, ValueError) as e:
         raise Reject(f"sender certificate invalid: {e}") from None
-    sender_pub = cert.public_key()
-    if not isinstance(sender_pub, mldsa.MLDSA65PublicKey):
-        raise Reject("sender certificate invalid: not an ML-DSA-65 key")
-    if util.fingerprint(_spki(sender_pub)) != h["sender_sign_fp"]:
+    sender_pub = cert.public_key()                  # verify_chain checked it is ML-DSA-65
+    if util.fingerprint(util.spki(sender_pub)) != h["sender_sign_fp"]:
         raise Reject("sender key mismatch: header fingerprint differs from certificate")
 
     try:  # 3. signature, before anything is decrypted
