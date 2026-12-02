@@ -2,19 +2,12 @@ import importlib.util
 import re
 from pathlib import Path
 
-import pytest
-
-from ping import messaging, pki
+from ping import pki
 
 _spec = importlib.util.spec_from_file_location(
     "tamper_demo", Path(__file__).resolve().parent.parent / "scripts" / "tamper_demo.py")
 tamper_demo = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tamper_demo)
-
-
-@pytest.fixture(autouse=True)
-def restore_messaging_pki(monkeypatch):
-    monkeypatch.setattr(messaging, "pki", messaging.pki)   # the demo installs the bridge
 
 
 def test_every_attack_is_rejected(tmp_home):
