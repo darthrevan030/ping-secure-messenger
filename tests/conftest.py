@@ -1,3 +1,5 @@
+import datetime as dt
+
 import pytest
 
 from ping import auth
@@ -14,13 +16,23 @@ def tmp_home(tmp_path):
 
 
 @pytest.fixture
-def env(tmp_home, monkeypatch):
-    from ping import messaging
-    from tests.pki_fixture import Env
+def env(tmp_home):
+    from tests.real_env import RealEnv
 
-    e = Env(tmp_home)
-    monkeypatch.setattr(messaging, "pki", e.pki, raising=False)
-    return e
+    return RealEnv(tmp_home)
+
+
+@pytest.fixture
+def past_expiry(monkeypatch):
+    """Call it to move messaging's clock past every user certificate; returns that time."""
+    from ping import messaging, pki
+
+    def go():
+        later = messaging._now() + dt.timedelta(days=pki.USER_DAYS + 30)
+        monkeypatch.setattr(messaging, "_now", lambda: later)
+        return later
+
+    return go
 
 
 @pytest.fixture
