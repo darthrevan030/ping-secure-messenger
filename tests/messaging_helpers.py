@@ -11,10 +11,6 @@ def msgs(items):
     return [i for i in items if isinstance(i, Message)]
 
 
-def spki(pub):
-    return messaging._spki(pub)
-
-
 def envelope_path(session, peer, mid):
     return messaging.conv_dir(session.home, session.user, peer) / f"{mid}.json"
 
@@ -57,7 +53,7 @@ def forge(sender, peer, texts, *, signer=None, ctx=b"ping/v1/envelope", header=N
     for reader, owner in ((h["recipient"], peer), (h["sender"], sender)):
         ek = eks.get(reader) or owner.keys.kem_priv.public_key()
         shared, kem_ct = ek.encapsulate()
-        key = messaging._dem_key(shared, kem_ct, spki(ek), h)
+        key = messaging._dem_key(shared, kem_ct, util.spki(ek), h)
         nonce = os.urandom(12)
         ct = messaging.AESGCM(key).encrypt(
             nonce, salt + texts[reader].encode(), util.canon({"header": h, "r": reader}))
