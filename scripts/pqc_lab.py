@@ -29,29 +29,37 @@ def randomized_signing_demo() -> tuple[bytes, bytes]:
     return sk.sign(MSG), sk.sign(MSG)
 
 
+def _verifies(pub, sig: bytes, ctx: bytes) -> bool:
+    try:
+        pub.verify(sig, MSG, ctx)
+        return True
+    except InvalidSignature:
+        return False
+
+
 def context_separation_demo() -> tuple[bool, bool]:
     """(verifies under the signing context, verifies under a different context)."""
     sk = mldsa.MLDSA65PrivateKey.generate()
-    sig = sk.sign(MSG, b"ping/v1/envelope")
-    results = []
-    for ctx in (b"ping/v1/envelope", b"ping/v1/kem-bind"):
-        try:
-            sk.public_key().verify(sig, MSG, ctx)
-            results.append(True)
-        except InvalidSignature:
-            results.append(False)
-    return results[0], results[1]
+    pub, sig = sk.public_key(), sk.sign(MSG, b"ping/v1/envelope")
+    return _verifies(pub, sig, b"ping/v1/envelope"), _verifies(pub, sig, b"ping/v1/kem-bind")
+
+
+def _signature_sizes(cls) -> tuple[int, int]:
+    """(public key bytes, signature bytes) for an ML-DSA parameter set."""
+    k = cls.generate()
+    return len(k.public_key().public_bytes_raw()), len(k.sign(MSG))
+
+
+def _kem_sizes(cls) -> tuple[int, int]:
+    """(public key bytes, ciphertext bytes) for an ML-KEM parameter set."""
+    k = cls.generate()
+    return len(k.public_key().public_bytes_raw()), len(k.public_key().encapsulate()[1])
 
 
 def sizes() -> dict:
-    dsa, kem = mldsa.MLDSA65PrivateKey.generate(), mlkem.MLKEM768PrivateKey.generate()
-    return {
-        "ML-DSA-65": {"pk": len(dsa.public_key().public_bytes_raw()), "sig": len(dsa.sign(MSG))},
-        "ML-KEM-768": {
-            "pk": len(kem.public_key().public_bytes_raw()),
-            "ct": len(kem.public_key().encapsulate()[1]),
-        },
-    }
+    dsa_pk, sig = _signature_sizes(mldsa.MLDSA65PrivateKey)
+    kem_pk, ct = _kem_sizes(mlkem.MLKEM768PrivateKey)
+    return {"ML-DSA-65": {"pk": dsa_pk, "sig": sig}, "ML-KEM-768": {"pk": kem_pk, "ct": ct}}
 
 
 def _bench_signature(name, generate, runs):
@@ -87,7 +95,7 @@ def _section(title):
 
 
 def main(runs: int = 200) -> None:
-    _section("1. Size and speed (ms, mean of %d runs)" % runs)
+    _section(f"1. Size and speed (ms, mean of {runs} runs)")
     rows = [
         _bench_signature("Ed25519", ed25519.Ed25519PrivateKey.generate, runs),
         _bench_signature("ML-DSA-65", mldsa.MLDSA65PrivateKey.generate, runs),
@@ -118,13 +126,15 @@ def main(runs: int = 200) -> None:
 
     _section("5. Parameter sets")
     print(f"{'':14}{'pub key B':>11}{'sig/ct B':>10}")
-    for name, cls in (("ML-DSA-44", mldsa.MLDSA44PrivateKey), ("ML-DSA-65", mldsa.MLDSA65PrivateKey),
-                      ("ML-DSA-87", mldsa.MLDSA87PrivateKey)):
-        k = cls.generate()
-        print(f"{name:14}{len(k.public_key().public_bytes_raw()):11d}{len(k.sign(MSG)):10d}")
-    for name, cls in (("ML-KEM-768", mlkem.MLKEM768PrivateKey), ("ML-KEM-1024", mlkem.MLKEM1024PrivateKey)):
-        k = cls.generate()
-        print(f"{name:14}{len(k.public_key().public_bytes_raw()):11d}{len(k.public_key().encapsulate()[1]):10d}")
+    for name, measure, cls in (
+        ("ML-DSA-44", _signature_sizes, mldsa.MLDSA44PrivateKey),
+        ("ML-DSA-65", _signature_sizes, mldsa.MLDSA65PrivateKey),
+        ("ML-DSA-87", _signature_sizes, mldsa.MLDSA87PrivateKey),
+        ("ML-KEM-768", _kem_sizes, mlkem.MLKEM768PrivateKey),
+        ("ML-KEM-1024", _kem_sizes, mlkem.MLKEM1024PrivateKey),
+    ):
+        pk, out = measure(cls)
+        print(f"{name:14}{pk:11d}{out:10d}")
 
 
 if __name__ == "__main__":
