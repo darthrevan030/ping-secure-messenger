@@ -1,4 +1,4 @@
-"""Attack demo for the defense (plan B, Task 5).
+"""Attack demo for the defense.
 
     uv run python scripts/tamper_demo.py
 
