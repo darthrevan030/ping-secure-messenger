@@ -11,6 +11,7 @@ never taken from the command line). Every handled error prints one line, never a
 import argparse
 import datetime as dt
 import getpass as _getpass
+import sys
 
 from ping import accounts, ca, messaging, pki, util
 
@@ -20,6 +21,17 @@ DEFAULT_HOME = "./ping_data"
 HANDLED = (ValueError, FileExistsError, FileNotFoundError, RuntimeError, ca.CAError,
            accounts.LoginError, accounts.PendingApproval, accounts.TamperedError,
            accounts.CertificateProblem, pki.ChainError, util.TooLarge)
+
+
+# ---------- password input ----------
+
+def read_secret(prompt: str) -> str:
+    """getpass at a terminal (nothing echoed). When input is piped (scripts, CI) read a plain
+    line instead, the same on every OS: getpass would otherwise warn and open /dev/tty on
+    macOS and Linux, or wait for the keyboard instead of reading the pipe on Windows."""
+    if sys.stdin.isatty():
+        return _getpass.getpass(prompt)
+    return input(prompt)
 
 
 # ---------- rendering ----------
@@ -196,7 +208,7 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None, *, getpass=_getpass.getpass, input_fn=input, out=print) -> int:
+def main(argv=None, *, getpass=read_secret, input_fn=input, out=print) -> int:
     try:
         args = _parser().parse_args(argv)
     except _ArgError as e:
