@@ -1,4 +1,4 @@
-"""PQC exploration for report section 10. Run: uv run python scripts/pqc_lab.py"""
+"""PQC exploration: sizes, timings and behaviour (README, "Algorithms"). Run: uv run python scripts/pqc_lab.py"""
 
 import time
 
