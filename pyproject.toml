@@ -1,7 +1,7 @@
 [project]
 name = "ping-secure-messenger"
 version = "0.1.0"
-description = "Add your description here"
+description = "Post-quantum secure messenger with a mini-PKI (UC3M cryptography project)"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
