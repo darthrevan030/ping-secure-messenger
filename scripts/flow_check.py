@@ -264,8 +264,8 @@ def section_renewal(f: Flows) -> None:
 
 def section_session(f: Flows) -> None:
     """the interactive session (no command given)"""
-    f.step("one session: help, ca list, chat, an error, quit", [], [
-        "help", "ca list", "login", "alice", f.pw, "open bobby", "/back", "logout", "bogus", "quit",
+    f.step("one session: help, ca list, /logout from a chat, an error, quit", [], [
+        "help", "ca list", "login", "alice", f.pw, "open bobby", "/logout", "bogus", "quit",
     ], says=["Type help", "init-pki", PENDING, f"alice: {HELLO}", "Bye.", "invalid choice: 'bogus'"])
 
 
