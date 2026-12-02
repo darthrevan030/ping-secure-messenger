@@ -11,9 +11,6 @@ never taken from the command line). Every handled error prints one line, never a
 import argparse
 import datetime as dt
 import getpass as _getpass
-import os
-import sys
-from pathlib import Path
 
 from ping import accounts, ca, messaging, pki, util
 
@@ -23,33 +20,6 @@ DEFAULT_HOME = "./ping_data"
 HANDLED = (ValueError, FileExistsError, FileNotFoundError, RuntimeError, ca.CAError,
            accounts.LoginError, accounts.PendingApproval, accounts.TamperedError,
            accounts.CertificateProblem, pki.ChainError, util.TooLarge)
-
-
-# ---------- password input with visible asterisks ----------
-
-def read_secret(prompt: str) -> str:
-    """Like getpass, but shows one * per character on Windows so you can see it is typing."""
-    if os.name != "nt" or not sys.stdin.isatty():
-        return _getpass.getpass(prompt)
-    import msvcrt
-    print(prompt, end="", flush=True)
-    chars = []
-    while True:
-        ch = msvcrt.getwch()
-        if ch in ("\r", "\n"):            # Enter
-            print()
-            return "".join(chars)
-        if ch == "\x03":                  # Ctrl+C
-            raise KeyboardInterrupt
-        if ch == "\x08":                  # Backspace
-            if chars:
-                chars.pop()
-                print("\b \b", end="", flush=True)
-        elif ch in ("\x00", "\xe0"):      # arrow/function keys: ignore
-            msvcrt.getwch()
-        else:
-            chars.append(ch)
-            print("*", end="", flush=True)
 
 
 # ---------- rendering ----------
@@ -68,7 +38,7 @@ def render(item) -> str:
 def my_conversations(home, me: str) -> list[str]:
     """Peers I have a conversation with: mail/<a>__<b>/ with me as a or b."""
     peers = []
-    d = Path(home) / "mail"
+    d = messaging.mail_dir(home)
     for p in sorted(d.iterdir()) if d.is_dir() else []:
         a, sep, b = p.name.partition("__")
         if not (sep and p.is_dir()):
@@ -85,7 +55,7 @@ def my_conversations(home, me: str) -> list[str]:
 # ---------- commands ----------
 
 def _new_secret(getpass, label: str) -> str:
-    first = getpass(f"{label} (12+ characters): ")
+    first = getpass(f"{label} ({ca.MIN_PASSPHRASE}+ characters): ")
     if getpass("  repeat it: ") != first:
         raise ValueError("the two entries do not match")
     return first
@@ -102,7 +72,7 @@ def _cmd_init_pki(args, getpass, input_fn, out) -> int:
 
 def _cmd_ca(args, getpass, input_fn, out) -> int:
     if args.ca_cmd == "list":
-        if not (Path(args.home) / "pki").exists():
+        if not pki.pki_dir(args.home).exists():
             raise ValueError("no PKI here yet: run init-pki first")
         pending = ca.list_pending(args.home)
         out("\n".join(pending) if pending else "(no pending requests)")
@@ -226,7 +196,7 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None, *, getpass=read_secret, input_fn=input, out=print) -> int:
+def main(argv=None, *, getpass=_getpass.getpass, input_fn=input, out=print) -> int:
     try:
         args = _parser().parse_args(argv)
     except _ArgError as e:
