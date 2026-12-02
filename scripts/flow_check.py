@@ -18,6 +18,10 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from ping import util  # noqa: E402
+
 APPROVED = ("alice", "bobby")
 PENDING = "carol"                           # signs up, never approved
 HELLO, UNICODE, REPLY = "hello bobby", "héllo 🙂 ünïcode", "hi alice!"
@@ -80,9 +84,9 @@ class Flows:
         code is `code`, the output contains every `says` and no `never`, and nothing crashed."""
         cmd = [sys.executable, "-m", "ping", "--home", str(home or self.home),
                *(["--trace"] if trace else []), *args]
-        # start_new_session: no controlling terminal, so getpass reads the scripted lines from stdin
+        # Piped input: the CLI reads passwords as plain lines. It talks UTF-8 on every OS.
         p = subprocess.run(cmd, input="".join(f"{line}\n" for line in lines), capture_output=True,
-                           text=True, cwd=REPO, start_new_session=True, timeout=120)
+                           encoding="utf-8", cwd=REPO, timeout=120)
         ok = (p.returncode == code and "Traceback" not in p.stderr
               and all(s in p.stdout for s in says) and not any(s in p.stdout for s in never))
         self.check(name, ok, p.stdout + p.stderr, required=required)
@@ -201,8 +205,9 @@ def section_disk(f: Flows) -> None:
     f.check("no message text on disk", not any(t.encode() in blob for t in (HELLO, UNICODE, REPLY)))
     f.check("no password or passphrase on disk",
             not any(s.encode() in blob for s in (f.pw, f.root_pp, f.sub_pp)))
-    loose = [str(p.relative_to(f.home)) for p in f.home.rglob("*.key.json") if p.stat().st_mode & 0o077]
-    f.check("private key files are 0600", not loose, str(loose))
+    if os.name == "posix":                  # Windows has no owner/group/other permission bits
+        loose = [str(p.relative_to(f.home)) for p in f.home.rglob("*.key.json") if p.stat().st_mode & 0o077]
+        f.check("private key files are 0600", not loose, str(loose))
 
 
 def section_tampering(f: Flows) -> None:
@@ -288,4 +293,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    util.utf8_stdio()
     sys.exit(main())
