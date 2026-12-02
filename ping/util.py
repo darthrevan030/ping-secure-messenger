@@ -6,12 +6,16 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization as ser
 
 _USERNAME = re.compile(r"^[a-z0-9_]{3,32}$")
+# Windows cannot create files or folders with these names (users/con/, requests/nul.json, ...).
+# They are refused on every OS, so a data folder made on one system works on the others.
+_WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {f"{d}{i}" for d in ("com", "lpt") for i in range(10)}
 _trace_on = False
 
 
@@ -48,8 +52,8 @@ def spki(public_key) -> bytes:
 
 
 def valid_username(s: str) -> str:
-    if not isinstance(s, str) or not _USERNAME.fullmatch(s):
-        raise ValueError("invalid username (use 3-32 chars of a-z, 0-9, _)")
+    if not isinstance(s, str) or not _USERNAME.fullmatch(s) or s in _WINDOWS_DEVICES:
+        raise ValueError("invalid username (use 3-32 chars of a-z, 0-9, _; not a device name like con or nul)")
     return s
 
 
@@ -83,6 +87,15 @@ def read_limited(path, limit: int) -> bytes:
     if len(data) > limit:
         raise TooLarge(f"{Path(path).name} exceeds {limit} bytes")
     return data
+
+
+def utf8_stdio() -> None:
+    """Make stdin, stdout and stderr UTF-8 on every OS. Without this, Windows uses its legacy
+    code page (e.g. cp1252) whenever input or output is redirected, and printing ⚠, ✔ or an
+    emoji in a message crashes. A no-op on macOS, Linux and a real Windows console."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None:              # None under pythonw (no console at all)
+            stream.reconfigure(encoding="utf-8")
 
 
 def set_trace(on: bool) -> None:
