@@ -262,8 +262,15 @@ def section_renewal(f: Flows) -> None:
                code=1, says=["not issued by this CA"])
 
 
+def section_session(f: Flows) -> None:
+    """the interactive session (no command given)"""
+    f.step("one session: help, ca list, chat, an error, quit", [], [
+        "help", "ca list", "login", "alice", f.pw, "open bobby", "/back", "logout", "bogus", "quit",
+    ], says=["Type help", "init-pki", PENDING, f"alice: {HELLO}", "Bye.", "invalid choice: 'bogus'"])
+
+
 SECTIONS = (section_init_pki, section_signup, section_ca, section_chat,
-            section_disk, section_tampering, section_renewal)
+            section_disk, section_tampering, section_renewal, section_session)
 
 
 # ---------- entry point ----------
