@@ -6,11 +6,10 @@
     login:  check the password -> open the sealed files -> check the certificates
             against the pinned Root -> return a keystore.Session for messaging.
 """
-import datetime
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from cryptography.exceptions import InvalidTag
 
@@ -38,14 +37,6 @@ class CertificateProblem(Exception):
     """The user's own certificates do not verify (expired, wrong Root, not their keys...)."""
 
 
-def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def _user_dir(home, user: str) -> Path:
-    return Path(home) / "users" / user
-
-
 # ---------- sign-up ----------
 
 def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], bool]) -> None:
@@ -57,7 +48,7 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
     if _name_taken(home, user):
         raise ValueError(f"the username {user!r} is already taken")
     try:
-        root_cert = _load_root(home)
+        root_cert = pki.load_ca_cert(home, "root")
     except FileNotFoundError:
         raise ValueError("no PKI here yet: the admin must run init-pki first") from None
 
@@ -67,7 +58,7 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
         raise RuntimeError("sign-up aborted: Root fingerprint not confirmed")
 
     # Claim the name: an exclusive mkdir fails if someone else got there first.
-    udir = _user_dir(home, user)
+    udir = keystore.user_dir(home, user)
     udir.parent.mkdir(parents=True, exist_ok=True)
     try:
         udir.mkdir()
@@ -91,20 +82,15 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
         request = ca.build_request(user, keys.sign_priv, keys.kem_priv.public_key())
         util.trace("CSR signed with ML-DSA-65; KEM binding signed (context ping/v1/kem-bind)")
         # Written last and exclusively: a request exists only for a complete account.
-        util.create_exclusive(home / "requests" / f"{user}.json", json.dumps(request).encode())
+        util.create_exclusive(ca.request_path(home, user), json.dumps(request).encode())
     except BaseException:
         shutil.rmtree(udir, ignore_errors=True)    # release the name: no half-created accounts
         raise
 
 
 def _name_taken(home: Path, user: str) -> bool:
-    return any(p.exists() for p in (_user_dir(home, user),
-                                    home / "requests" / f"{user}.json",
-                                    home / "certs" / user))
-
-
-def _load_root(home):
-    return pki._load_pem(Path(home) / "pki" / "root.crt.pem")
+    return any(p.exists() for p in (keystore.user_dir(home, user), ca.request_path(home, user),
+                                    pki.cert_dir(home, user)))
 
 
 # ---------- login ----------
@@ -130,7 +116,7 @@ def login(home, username: str, password: str) -> keystore.Session:
     try:
         root_fp = keystore.read_trust(home, user, k_file)
         keys = keystore.load_user_keys(home, user, k_file)
-    except (InvalidTag, ValueError, KeyError, TypeError) as e:
+    except (InvalidTag, ValueError, util.TooLarge) as e:
         raise TamperedError(f"your key files were modified or swapped ({type(e).__name__}): "
                             "refusing to log in") from None
     except FileNotFoundError:
@@ -144,7 +130,7 @@ def login(home, username: str, password: str) -> keystore.Session:
         raise PendingApproval("your account is waiting for the CA to approve it") from None
 
     # 4. They must verify against MY pinned Root and certify MY keys.
-    at = _now()
+    at = util.now()
     for purpose, cert in certs.items():
         try:
             pki.verify_chain(home, cert, purpose, user, root_fp, at)
@@ -153,7 +139,7 @@ def login(home, username: str, password: str) -> keystore.Session:
                 raise CertificateProblem(f"certificate expired: ask the CA to renew ({e})") from None
             raise CertificateProblem(f"your {purpose} certificate is not valid: {e}") from None
     for purpose, own_der in (("sign", keys.sign_pub_der), ("kem", keys.kem_pub_der)):
-        if pki._spki(certs[purpose].public_key()) != own_der:
+        if util.spki(certs[purpose].public_key()) != own_der:
             raise CertificateProblem(f"{purpose} certificate does not match your key")
     util.trace("own sign and KEM certificates verify and match the local keys ✔")
 
@@ -161,7 +147,7 @@ def login(home, username: str, password: str) -> keystore.Session:
 
 
 def _read_account(home: Path, user: str):
-    path = _user_dir(home, user) / "account.json"
+    path = keystore.user_dir(home, user) / "account.json"
     if not path.exists():
         return None
     acc = json.loads(util.read_limited(path, MAX_ACCOUNT_FILE))
