@@ -9,12 +9,6 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
 from ping import accounts, auth, ca, pki, util
-from tests.real_env import RealEnv
-
-
-@pytest.fixture
-def env(tmp_home):
-    return RealEnv(tmp_home)
 
 
 def nothing_for(home, name):
@@ -31,7 +25,7 @@ def test_signup_writes_files_and_request(env):
         assert (u / f).exists()
     req = json.loads((env.home / "requests" / "alice.json").read_text())
     csr = x509.load_pem_x509_csr(req["csr"].encode())
-    assert pki._cn(csr.subject) == "alice"
+    assert pki.common_name(csr.subject) == "alice"
     ca._check_request(req, "alice")                 # CSR signature and bind verify
     account = (u / "account.json").read_text()
     assert env.PASSWORD not in account
@@ -55,7 +49,7 @@ def test_signup_shows_root_fingerprint_and_abort_writes_nothing(env):
 
     with pytest.raises(RuntimeError, match="aborted"):
         accounts.signup(env.home, "alice", env.PASSWORD, refuse)
-    root = pki._load_pem(env.home / "pki" / "root.crt.pem")
+    root = pki.load_pem(env.home / "pki" / "root.crt.pem")
     assert seen == [pki.root_fingerprint(root)]
     assert nothing_for(env.home, "alice")
 
@@ -107,8 +101,8 @@ def test_login_returns_working_session(env):
     assert s.user == "alice"
     assert s.pinned_root_fp == env.root_fp
     assert len(s.k_file) == 32
-    assert pki._spki(pki.load_cert(env.home, "alice", "sign").public_key()) == s.keys.sign_pub_der
-    assert pki._spki(pki.load_cert(env.home, "alice", "kem").public_key()) == s.keys.kem_pub_der
+    assert util.spki(pki.load_cert(env.home, "alice", "sign").public_key()) == s.keys.sign_pub_der
+    assert util.spki(pki.load_cert(env.home, "alice", "kem").public_key()) == s.keys.kem_pub_der
 
 
 def test_wrong_password_and_unknown_user_are_indistinguishable(env, monkeypatch):
@@ -175,7 +169,7 @@ def test_login_with_swapped_root_file_is_refused(env):
 def test_login_with_expired_certificate(env, monkeypatch):
     env.add_user("alice")
     future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=400)
-    monkeypatch.setattr(accounts, "_now", lambda: future)
+    monkeypatch.setattr(util, "now", lambda: future)
     with pytest.raises(accounts.CertificateProblem, match="certificate expired: ask the CA to renew"):
         accounts.login(env.home, "alice", env.PASSWORD)
     ca.renew(env.home, "alice", env.SUB_PASS, now=future)
@@ -184,7 +178,7 @@ def test_login_with_expired_certificate(env, monkeypatch):
 
 def test_login_refuses_certificate_for_other_keys(env):
     env.add_user("alice")
-    sub_key, sub_cert = ca._open_ca_key(env.home, "sub", env.SUB_PASS)
+    sub_key, sub_cert = ca.open_ca_key(env.home, "sub", env.SUB_PASS)
     other = pki.issue_user_cert(sub_key, sub_cert, "alice", mldsa.MLDSA65PrivateKey.generate().public_key(), "sign")
     util.atomic_write(env.home / "certs" / "alice" / "sign.crt.pem", other.public_bytes(ser.Encoding.PEM), 0o644)
     with pytest.raises(accounts.CertificateProblem, match="does not match your key"):
