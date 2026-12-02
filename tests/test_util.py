@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 
@@ -32,6 +33,24 @@ def test_valid_username_accepts_and_rejects():
     for bad in ["../x", "Bob", "ab", "a" * 33, "a b", ""]:
         with pytest.raises(ValueError):
             util.valid_username(bad)
+
+
+@pytest.mark.parametrize("name", ["con", "prn", "aux", "nul", "com1", "lpt9", "com0"])
+def test_windows_device_names_are_not_usernames(name):
+    # Windows cannot create users/con/ or requests/nul.json, so the name is refused everywhere.
+    with pytest.raises(ValueError, match="invalid username"):
+        util.valid_username(name)
+    util.valid_username(name + "_x")                        # only the bare device name is reserved
+
+
+def test_utf8_stdio_lets_a_legacy_code_page_stream_print_any_text(monkeypatch):
+    # Windows uses e.g. cp1252 for redirected output, which cannot encode ⚠ or emoji.
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    util.utf8_stdio()
+    print("⚠ héllo 🙂", end="")
+    sys.stdout.flush()
+    assert raw.getvalue().decode("utf-8") == "⚠ héllo 🙂"
 
 
 def test_create_exclusive_refuses_overwrite(tmp_path):
