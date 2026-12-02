@@ -241,6 +241,8 @@ Attacks (each in a fresh conversation over the real flows): flip a header byte i
 
 ### Task 6: Integration with Person A and end-to-end
 
+> **Done (2026-12-02):** see the status note in `plan-person-a.md`. `bridge_messaging` is removed from `cli.py` and `tamper_demo.py`.
+
 **Files:**
 
 - Create: `tests/test_e2e.py`
