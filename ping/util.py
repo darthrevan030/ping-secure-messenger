@@ -1,6 +1,7 @@
-"""Shared helpers: canonical JSON, base64url, safe file I/O, trace output."""
+"""Shared helpers: clock, canonical JSON, base64url, key encoding, safe file I/O, trace output."""
 
 import base64
+import datetime as dt
 import hashlib
 import json
 import os
@@ -8,12 +9,19 @@ import re
 import tempfile
 from pathlib import Path
 
+from cryptography.hazmat.primitives import serialization as ser
+
 _USERNAME = re.compile(r"^[a-z0-9_]{3,32}$")
 _trace_on = False
 
 
 class TooLarge(Exception):
     """A file exceeds its size limit (checked before reading or parsing)."""
+
+
+def now() -> dt.datetime:
+    """The one clock every module uses (tests move it by patching util.now)."""
+    return dt.datetime.now(dt.timezone.utc)
 
 
 def canon(obj) -> bytes:
@@ -34,6 +42,11 @@ def fingerprint(der: bytes) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
+def spki(public_key) -> bytes:
+    """Public key as SubjectPublicKeyInfo DER: the bytes every fingerprint is taken over."""
+    return public_key.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+
+
 def valid_username(s: str) -> str:
     if not isinstance(s, str) or not _USERNAME.fullmatch(s):
         raise ValueError("invalid username (use 3-32 chars of a-z, 0-9, _)")
@@ -50,8 +63,7 @@ def atomic_write(path, data: bytes, mode: int = 0o600) -> None:
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        os.unlink(tmp)          # nothing after os.replace can fail, so tmp is still there
         raise
 
 
