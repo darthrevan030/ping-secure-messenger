@@ -109,13 +109,14 @@ class TestRejections:
         forge(alice, bob, {"bobby": "x", "alice": "x"}, ctx=b"ping/v1/kem-bind")
         assert_only_rejected(messaging.open_conversation(bob, "alice"), "bad signature")
 
-    def test_expired_sender_cert_rejected(self, env, bob):
-        erin = env.add_user("erin", expired=True)
+    def test_expired_sender_cert_rejected(self, env, bob, past_expiry):
+        erin = env.add_user("erin")
         messaging.send(erin, "bobby", "hi")
+        past_expiry()
         assert_only_rejected(messaging.open_conversation(bob, "erin"), "sender certificate")
 
     def test_sender_cert_from_rogue_ca_rejected(self, env, bob):
-        eve = env.add_user("eveee", ca=env.rogue)
+        eve = env.add_user("eveee", issuer=env.rogue)
         messaging.send(eve, "bobby", "hi")
         assert_only_rejected(messaging.open_conversation(bob, "eveee"), "sender certificate")
 
