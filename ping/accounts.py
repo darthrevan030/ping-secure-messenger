@@ -114,7 +114,7 @@ def login(home, username: str, password: str) -> keystore.Session:
     try:
         user = util.valid_username(username)
         account = _read_account(home, user)
-    except (ValueError, OSError):
+    except (ValueError, OSError, util.TooLarge):
         account = None
     if account is None:
         auth.derive(password, _DUMMY_SALT)          # same cost as a real attempt
@@ -165,7 +165,8 @@ def _read_account(home: Path, user: str):
     if not path.exists():
         return None
     acc = json.loads(util.read_limited(path, MAX_ACCOUNT_FILE))
-    if not isinstance(acc, dict) or acc.get("v") != 1 or acc.get("user") != user:
+    if not isinstance(acc, dict) or acc.get("v") != 1 or acc.get("user") != user \
+            or not all(isinstance(acc.get(k), str) for k in ("salt", "verifier")):
         raise ValueError("account.json is malformed")
     return {"salt": util.b64d(acc["salt"]), "verifier": util.b64d(acc["verifier"])}
 
