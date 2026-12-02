@@ -43,6 +43,24 @@ ping_data/
   mail/       <a>__<b>/<msg_id>.json                                   # encrypted, signed envelopes
 ```
 
+Run it without a command for an interactive session: type the commands below at the `ping>`
+prompt, `help` lists them, `trace on|off` toggles `--trace`, and `quit` leaves. `login` opens
+the chat menu, and `logout` returns to `ping>`.
+
+```text
+$ uv run python -m ping
+Ping, data folder /path/to/ping_data
+Type help for the commands, quit to leave.
+ping> ca list
+alice
+ping> ca approve alice
+Sub-CA passphrase:
+Approved alice: sign and KEM certificates issued (valid 1 year).
+ping> quit
+```
+
+Or run one command at a time:
+
 ```sh
 # CA administrator (offline): create the Root and Sub-CA, then approve sign-ups
 uv run python -m ping init-pki
@@ -58,6 +76,65 @@ uv run python -m ping login                 # menu: chats, open <peer>, fingerpr
 Inside `open <peer>`, each line you type is sent; `/refresh` reloads and `/back` leaves.
 Add `--trace` before the command to print every cryptographic step with algorithm and sizes
 (never key material).
+
+## How data flows
+
+There is no server: every process reads and writes the shared data folder, numbered here in
+the order the commands are run. Anyone with access to the folder is treated as an attacker,
+so every file is sealed, signed or verified before it is trusted.
+
+```mermaid
+flowchart LR
+  admin(["CA admin"])
+  alice(["Alice"])
+  bob(["Bob"])
+
+  subgraph home["Shared data folder (--home)"]
+    pki[("pki/<br/>Root + Sub-CA certificates<br/>CA keys sealed by passphrase")]
+    req[("requests/alice.json<br/>CSR + KEM key + binding")]
+    certs[("certs/alice/ and certs/bobby/<br/>sign + KEM certificates")]
+    users[("users/alice/ and users/bobby/<br/>sealed keys, Root pin, counters")]
+    mail[("mail/alice__bobby/<br/>encrypted, signed envelopes")]
+  end
+
+  admin -- "1 init-pki" --> pki
+  alice -- "2 signup" --> users
+  alice -- "2 signup" --> req
+  req -- "3 ca approve" --> admin
+  pki -- "3 Sub-CA key, opened with its passphrase" --> admin
+  admin -- "3 issue certificates" --> certs
+  users -- "4 login: unseal with the password" --> alice
+  certs -- "chain checked on every use" --> alice
+  pki -- "Root checked against the pin" --> alice
+  alice -- "5 send" --> mail
+  mail -- "6 open" --> bob
+  users --> bob
+  certs --> bob
+  pki --> bob
+```
+
+One message from Alice to Bob (the steps match `ping/messaging.py`):
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Alice
+  participant D as Shared data folder
+  participant B as Bob
+  A->>D: read certs/bobby/kem.crt.pem and the pki/ certificates
+  Note over A: verify the chain to the pinned Root (KEM certificate, CN bobby)
+  A->>D: reserve the next seq in the sealed counter users/alice/seq/bobby.json
+  Note over A: header = msg_id, seq, sender, recipient, time, key fingerprints, plaintext commitment
+  Note over A: for each reader (Bob, then Alice): ML-KEM-768 encapsulate, HKDF, AES-256-GCM with the header as AAD
+  Note over A: ML-DSA-65 signs the header and both encrypted copies
+  A->>D: create mail/alice__bobby/msg_id.json (never overwrites)
+  B->>D: read the envelope, certs/alice/sign.crt.pem and the pki/ certificates
+  Note over B: 1. schema, 2. sender chain and key fingerprint
+  Note over B: 3. signature, checked before anything is decrypted
+  Note over B: 4. addressing, 5. ML-KEM decapsulate and AES-GCM decrypt, 6. commitment
+  Note over B: any failed step shows REJECTED with the reason, never the text
+  Note over B: gaps or repeats in seq show as MISSING or CONFLICT
+```
 
 ## Demos
 
