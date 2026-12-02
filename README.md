@@ -73,7 +73,9 @@ uv run python -m ping signup                # then wait for `ca approve`
 uv run python -m ping login                 # menu: chats, open <peer>, fingerprints, logout
 ```
 
-Inside `open <peer>`, each line you type is sent; `/refresh` reloads and `/back` leaves.
+Inside `open <peer>`, each line you type is sent; `/refresh` reloads, `/back` leaves, and
+`/logout` logs out in one step (back to `ping>` in a session). Any other `/` word is refused
+rather than sent, so a mistyped command never reaches the other person.
 Add `--trace` before the command to print every cryptographic step with algorithm and sizes
 (never key material).
 
