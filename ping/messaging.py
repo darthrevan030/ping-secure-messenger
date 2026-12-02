@@ -87,7 +87,10 @@ def send(session: Session, peer: str, text: str) -> str:
     if not plaintext or len(plaintext) > MAX_TEXT:
         raise ValueError(f"message must be 1-{MAX_TEXT} bytes")
 
-    cert = pki.load_cert(session.home, peer, "kem")
+    try:
+        cert = pki.load_cert(session.home, peer, "kem")
+    except FileNotFoundError:
+        raise ValueError(f"{peer} has no certificate (unknown user, or not approved by the CA yet)") from None
     pki.verify_chain(session.home, cert, "kem", peer, session.pinned_root_fp, _now())
     peer_ek = cert.public_key()
     if not isinstance(peer_ek, mlkem.MLKEM768PublicKey):
