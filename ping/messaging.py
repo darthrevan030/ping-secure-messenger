@@ -15,13 +15,8 @@ from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ping import keystore, util
+from ping import keystore, pki, util
 from ping.keystore import Session
-
-try:  # Person B's module; absent until it lands (tests inject a stand-in)
-    from ping import pki
-except ImportError:  # pragma: no cover
-    pki = None
 
 CONTEXT_ENVELOPE = b"ping/v1/envelope"
 MAX_TEXT = 4096
@@ -93,7 +88,7 @@ def send(session: Session, peer: str, text: str) -> str:
         raise ValueError(f"message must be 1-{MAX_TEXT} bytes")
 
     cert = pki.load_cert(session.home, peer, "kem")
-    pki.verify_chain(cert, "kem", peer, session.pinned_root_fp, _now())
+    pki.verify_chain(session.home, cert, "kem", peer, session.pinned_root_fp, _now())
     peer_ek = cert.public_key()
     if not isinstance(peer_ek, mlkem.MLKEM768PublicKey):
         raise ValueError("recipient certificate does not hold an ML-KEM-768 key")
@@ -198,7 +193,7 @@ def _open_one(session: Session, peer: str, path: Path) -> Message:
 
     try:  # 2. sender certificate chain, then its key against the header
         cert = pki.load_cert(session.home, h["sender"], "sign")
-        pki.verify_chain(cert, "sign", h["sender"], session.pinned_root_fp, _now())
+        pki.verify_chain(session.home, cert, "sign", h["sender"], session.pinned_root_fp, _now())
     except (pki.ChainError, OSError, ValueError) as e:
         raise Reject(f"sender certificate invalid: {e}") from None
     sender_pub = cert.public_key()
