@@ -1,4 +1,4 @@
-"""Command-line interface (plan B, Task 4), one command per run or an interactive session.
+"""Command-line interface: one command per run, or an interactive session.
 
     uv run python -m ping [--home DIR] [--trace]            -> interactive session (ping> prompt)
     uv run python -m ping [--home DIR] [--trace] init-pki
