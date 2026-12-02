@@ -3,7 +3,7 @@ import os
 import pytest
 
 from ping import messaging
-from ping.messaging import Message, Rejected, Warning
+from ping.messaging import Rejected, Warning
 from tests.messaging_helpers import envelope_path, forge, msgs, tamper
 
 
