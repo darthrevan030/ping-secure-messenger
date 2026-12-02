@@ -43,10 +43,8 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
     """Create the account and the certification request. Raises ValueError (bad input,
     name taken, no PKI) or RuntimeError (sign-up aborted at the fingerprint prompt)."""
     home = Path(home)
-    user = util.valid_username(username)
+    user = check_signup(home, username)
     auth.check_password_policy(password)
-    if _name_taken(home, user):
-        raise ValueError(f"the username {user!r} is already taken")
     try:
         root_cert = pki.load_ca_cert(home, "root")
     except FileNotFoundError:
@@ -86,6 +84,18 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
     except BaseException:
         shutil.rmtree(udir, ignore_errors=True)    # release the name: no half-created accounts
         raise
+
+
+def check_signup(home, username: str) -> str:
+    """What sign-up can check before the password is typed: a valid name, an existing PKI and
+    a free name. The CLI calls it right after asking for the username. Returns the name."""
+    home = Path(home)
+    user = util.valid_username(username)
+    if not (pki.pki_dir(home) / "root.crt.pem").exists():
+        raise ValueError("no PKI here yet: the admin must run init-pki first")
+    if _name_taken(home, user):
+        raise ValueError(f"the username {user!r} is already taken")
+    return user
 
 
 def _name_taken(home: Path, user: str) -> bool:
