@@ -41,9 +41,10 @@ def read_secret(prompt: str) -> str:
 
 # ---------- rendering ----------
 
-def render(item) -> str:
+def render(item, tz=None) -> str:
+    """One line per item. Times are shown in the computer's local time zone (tz=None)."""
     if isinstance(item, messaging.Message):
-        when = dt.datetime.fromtimestamp(item.ts, dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        when = dt.datetime.fromtimestamp(item.ts, dt.timezone.utc).astimezone(tz).strftime("%Y-%m-%d %H:%M")
         return f"[{when}] {item.sender}: {item.text}"
     if isinstance(item, messaging.Rejected):
         return f"⚠ REJECTED ({item.file}): {item.reason}"
@@ -71,12 +72,13 @@ def my_conversations(home, me: str) -> list[str]:
 
 # ---------- commands ----------
 
+HIDDEN = "typing is hidden"          # getpass echoes nothing, not even asterisks
 MENU_HELP = "Commands: chats, open <peer>, fingerprints, logout"
 CHAT_HELP = "type a message and press Enter; /refresh reloads, /back leaves, /logout logs out"
 
 def _new_secret(getpass, label: str) -> str:
-    first = getpass(f"{label} ({ca.MIN_PASSPHRASE}+ characters): ")
-    if getpass("  repeat it: ") != first:
+    first = getpass(f"{label} ({ca.MIN_PASSPHRASE}+ characters, {HIDDEN}): ")
+    if getpass(f"  repeat it ({HIDDEN}): ") != first:
         raise ValueError("the two entries do not match")
     return first
 
@@ -97,7 +99,11 @@ def _cmd_ca(args, getpass, input_fn, out) -> int:
         pending = ca.list_pending(args.home)
         out("\n".join(pending) if pending else "(no pending requests)")
         return 0
-    sub_pass = getpass("Sub-CA passphrase: ")
+    if args.ca_cmd == "approve":                 # fail before the passphrase is typed
+        ca.check_approvable(args.home, args.user)
+    else:
+        ca.check_renewable(args.home, args.user)
+    sub_pass = getpass(f"Sub-CA passphrase ({HIDDEN}): ")
     if args.ca_cmd == "approve":
         ca.approve(args.home, args.user, sub_pass)
         out(f"Approved {args.user}: sign and KEM certificates issued (valid 1 year).")
@@ -108,8 +114,7 @@ def _cmd_ca(args, getpass, input_fn, out) -> int:
 
 
 def _cmd_signup(args, getpass, input_fn, out) -> int:
-    user = input_fn("Username: ").strip()
-    util.valid_username(user)
+    user = accounts.check_signup(args.home, input_fn("Username: ").strip())   # before the password
     password = _new_secret(getpass, "Password")
 
     def confirm(fp: str) -> bool:
@@ -124,7 +129,7 @@ def _cmd_signup(args, getpass, input_fn, out) -> int:
 
 def _cmd_login(args, getpass, input_fn, out) -> int:
     user = input_fn("Username: ").strip()
-    session = accounts.login(args.home, user, getpass("Password: "))
+    session = accounts.login(args.home, user, getpass(f"Password ({HIDDEN}): "))
     out(f"Logged in as {session.user}. {MENU_HELP}")
     _menu(session, input_fn, out)
     return 0
@@ -149,6 +154,7 @@ def _menu_command(session, input_fn, out) -> bool:
         if cmd == "logout":
             return True
         if cmd == "open" and peer:
+            _check_peer(session, peer)               # before anything can be typed and lost
             return _conversation(session, peer, input_fn, out)
         if cmd == "open":
             out("usage: open <peer>")
@@ -165,6 +171,18 @@ def _menu_command(session, input_fn, out) -> bool:
     except HANDLED as e:
         out(f"error: {e}")
     return False
+
+
+def _check_peer(session, peer: str) -> None:
+    """Refuse to open a conversation nobody can take part in: an invalid name, yourself, or a
+    user with no certificates and no earlier messages (unknown, or not approved yet). A peer
+    whose certificates are gone but who has a history can still be opened to read it."""
+    util.valid_username(peer)
+    if peer == session.user:
+        raise ValueError("no conversation with yourself")
+    if not pki.cert_dir(session.home, peer).exists() and \
+            not messaging.conv_dir(session.home, session.user, peer).exists():
+        raise ValueError(f"{peer} has no certificate (unknown user, or not approved by the CA yet)")
 
 
 def _conversation(session, peer: str, input_fn, out) -> bool:
@@ -209,6 +227,8 @@ class _ArgError(Exception):
 class _Parser(argparse.ArgumentParser):
     """Bad arguments raise instead of exiting, so main() can print one line and return 1."""
     def error(self, message):
+        if "ca_cmd" in message:                  # argparse would name the internal variable
+            message = "ca needs a subcommand: list, approve <user> or renew <user>"
         raise _ArgError(message)
 
 

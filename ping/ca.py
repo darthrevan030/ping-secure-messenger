@@ -168,12 +168,26 @@ def _check_request(req: dict, user: str):
 
 # ---------- approve and renew ----------
 
+def _require_pki(home) -> None:
+    if not (pki.pki_dir(home) / "sub.key.json").exists():
+        raise CAError("no PKI here yet: run init-pki first")
+
+
+def check_approvable(home, user: str) -> dict:
+    """Everything approve() can check without the Sub-CA key: the PKI exists, a well-formed
+    request is pending and the name has no certificates yet. The CLI calls it before asking for
+    the passphrase. Returns the request."""
+    _require_pki(home)
+    req = _read_request(home, user)                 # validates the name before any path is built
+    if pki.cert_dir(home, user).exists():
+        raise CAError(f"{user!r} already has certificates")
+    return req
+
+
 def approve(home, user: str, sub_pass: str, now=None) -> None:
     """Check the pending request and issue the user's sign and KEM certificates."""
-    req = _read_request(home, user)                 # validates the name before any path is built
+    req = check_approvable(home, user)
     final = pki.cert_dir(home, user)
-    if final.exists():
-        raise CAError(f"{user!r} already has certificates")
     sign_pub, kem_pub = _check_request(req, user)
 
     sub_key, sub_cert = open_ca_key(home, "sub", sub_pass)
@@ -194,13 +208,20 @@ def approve(home, user: str, sub_pass: str, now=None) -> None:
     request_path(home, user).unlink()
 
 
-def renew(home, user: str, sub_pass: str, now=None) -> None:
-    """Issue fresh certificates for the user's existing keys (e.g. after they expired)."""
+def check_renewable(home, user: str) -> dict:
+    """What renew() can check without the Sub-CA key: the PKI exists and the user has
+    certificates. The CLI calls it before asking for the passphrase. Returns them by purpose."""
     util.valid_username(user)
+    _require_pki(home)
     try:
-        old = {p: pki.load_cert(home, user, p) for p in pki.PURPOSES}
+        return {p: pki.load_cert(home, user, p) for p in pki.PURPOSES}
     except FileNotFoundError:
         raise CAError(f"{user!r} has no certificates to renew") from None
+
+
+def renew(home, user: str, sub_pass: str, now=None) -> None:
+    """Issue fresh certificates for the user's existing keys (e.g. after they expired)."""
+    old = check_renewable(home, user)
     sub_key, sub_cert = open_ca_key(home, "sub", sub_pass)
     # certs/ is in the shared folder: only re-certify keys this Sub-CA already certified for
     # this user. Expiry is ignored on purpose (that is what renewing is for).

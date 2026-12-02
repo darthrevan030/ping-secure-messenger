@@ -1,5 +1,7 @@
+import datetime as dt
 import io
 import secrets
+import shutil
 import sys
 
 import pytest
@@ -13,8 +15,10 @@ class Script:
 
     def __init__(self, secrets_=(), inputs=()):
         self.secrets, self.inputs, self.lines = list(secrets_), list(inputs), []
+        self.asked = []                         # every password prompt shown
 
     def getpass(self, prompt=""):
+        self.asked.append(prompt)
         return self.secrets.pop(0)
 
     def input_fn(self, prompt=""):
@@ -57,7 +61,12 @@ def world(tmp_home):
 
 def test_render_each_item_type():
     ts = 1795776000                                          # 2026-11-27 10:40 UTC
-    assert cli.render(messaging.Message("id", 0, "alice", ts, "hola", "f.json")) == "[2026-11-27 10:40] alice: hola"
+    msg = messaging.Message("id", 0, "alice", ts, "hola", "f.json")
+    assert cli.render(msg, tz=dt.timezone.utc) == "[2026-11-27 10:40] alice: hola"
+    madrid = dt.timezone(dt.timedelta(hours=1))
+    assert cli.render(msg, tz=madrid) == "[2026-11-27 11:40] alice: hola"
+    local = dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")   # default: this computer's zone
+    assert cli.render(msg) == f"[{local}] alice: hola"
     assert cli.render(messaging.Rejected("x.json", "bad signature")) == "⚠ REJECTED (x.json): bad signature"
     assert cli.render(messaging.Warning("MISSING", "1 message missing")) == "1 message missing"
 
@@ -259,3 +268,64 @@ def test_mistyped_slash_command_is_never_sent(world):
     assert "unknown command '/logut'" in out.text and "(sent)" not in out.text
     code, out = run(h, ["login"], [pw], ["bobby", "open alice", "/back", "logout"])
     assert "/logut" not in out.text and "no messages yet" in out.text
+
+
+# ---------- checks that happen before any password is typed ----------
+
+def test_ca_approve_checks_before_asking_the_passphrase(world, tmp_path):
+    for home, user, text in ((world["home"], "nobody", "no pending request"),
+                             (world["home"], "alice", "no pending request"),   # already approved
+                             (tmp_path / "empty", "alice", "no PKI here yet")):
+        code, s = run(home, ["ca", "approve", user])                  # no passphrase scripted
+        assert code == 1 and text in s.text, s.text
+        assert s.asked == []
+
+
+def test_ca_renew_checks_before_asking_the_passphrase(world, tmp_path):
+    for home, user, text in ((world["home"], "nobody", "no certificates to renew"),
+                             (tmp_path / "empty", "alice", "no PKI here yet")):
+        code, s = run(home, ["ca", "renew", user])
+        assert code == 1 and text in s.text, s.text
+        assert s.asked == []
+
+
+def test_signup_checks_name_and_pki_before_the_password(world, tmp_path):
+    for home, user, text in ((world["home"], "alice", "already taken"),
+                             (world["home"], "Bad Name", "invalid username"),
+                             (tmp_path / "empty", "carol", "no PKI here yet")):
+        code, s = run(home, ["signup"], inputs=[user])
+        assert code == 1 and text in s.text, s.text
+        assert s.asked == []
+
+
+def test_open_unknown_peer_is_refused_before_typing(world):
+    # "hello?" would have been typed into the conversation and lost; now it is a menu
+    # command, refused as unknown, and nothing is written to disk.
+    code, s = run(world["home"], ["login"], [world["pw"]], ["alice", "open nobody", "hello?", "logout"])
+    assert code == 0
+    assert "nobody has no certificate" in s.text
+    assert "--- conversation with nobody ---" not in s.text
+    assert not (world["home"] / "mail").exists() or not any((world["home"] / "mail").iterdir())
+
+
+def test_open_peer_without_certificates_but_with_history_still_opens(world):
+    run(world["home"], ["login"], [world["pw"]], ["alice", "open bobby", "hi bobby", "/back", "logout"])
+    shutil.rmtree(world["home"] / "certs" / "bobby")                  # e.g. removed by an admin
+    code, s = run(world["home"], ["login"], [world["pw"]], ["alice", "open bobby", "/back", "logout"])
+    assert "--- conversation with bobby ---" in s.text
+
+
+def test_ca_without_subcommand_has_a_readable_error(world):
+    code, s = run(world["home"], ["ca"])
+    assert code == 1
+    assert "ca needs a subcommand: list, approve <user> or renew <user>" in s.text
+    assert "ca_cmd" not in s.text
+
+
+def test_every_password_prompt_says_typing_is_hidden(world):
+    _, s = run(world["home"], ["signup"], [world["pw"], world["pw"]], ["carol", "y"])
+    _, s2 = run(world["home"], ["ca", "approve", "carol"], [world["sub"]])
+    _, s3 = run(world["home"], ["login"], [world["pw"]], ["carol", "logout"])
+    prompts = s.asked + s2.asked + s3.asked
+    assert len(prompts) == 4
+    assert all("typing is hidden" in p for p in prompts), prompts
