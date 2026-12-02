@@ -32,7 +32,7 @@ def make_request(home, name, **tamper):
 
 
 def csr_pem(sk, cn, *extensions):
-    b = x509.CertificateSigningRequestBuilder().subject_name(pki._name(cn))
+    b = x509.CertificateSigningRequestBuilder().subject_name(pki.x509_name(cn))
     for ext in extensions:
         b = b.add_extension(ext, critical=False)
     return b.sign(sk, None).public_bytes(ser.Encoding.PEM).decode()
@@ -58,7 +58,7 @@ def test_init_pki_creates_sealed_keys_and_certs(home):
         with pytest.raises(InvalidTag):
             keystore.open(c, keystore.kek_from_passphrase(wrong, c["kdf"]))
     root_container = json.loads((d / "root.key.json").read_text())
-    assert root_container["pub_fp"] == util.fingerprint(pki._spki(root.public_key()))
+    assert root_container["pub_fp"] == util.fingerprint(util.spki(root.public_key()))
 
 
 def test_init_pki_refuses_second_run(home):
@@ -119,7 +119,7 @@ def test_approve_refuses_bad_csr_signature(home):
 def test_approve_refuses_bad_bind(home):
     other = mldsa.MLDSA65PrivateKey.generate()                 # bind signed by a different key
     _, dk = make_request(home, "alice")
-    ek_der = pki._spki(dk.public_key())
+    ek_der = util.spki(dk.public_key())
     bad = other.sign(pki.bind_message("alice", ek_der), context=ca.BIND_CONTEXT)
     req_path = home["path"] / "requests" / "alice.json"
     req = json.loads(req_path.read_text())
@@ -129,7 +129,7 @@ def test_approve_refuses_bad_bind(home):
 
 
 def test_approve_refuses_bind_over_another_kem_key(home):
-    mallory_ek = pki._spki(mlkem.MLKEM768PrivateKey.generate().public_key())
+    mallory_ek = util.spki(mlkem.MLKEM768PrivateKey.generate().public_key())
     make_request(home, "alice", ek=util.b64e(mallory_ek))     # swap the KEM key, keep alice's bind
     refused(home, "alice", "binding")
 
@@ -164,7 +164,7 @@ def test_approve_refuses_missing_request(home):
 
 
 def test_approve_refuses_kem_key_of_wrong_type(home):
-    big = pki._spki(mlkem.MLKEM1024PrivateKey.generate().public_key())
+    big = util.spki(mlkem.MLKEM1024PrivateKey.generate().public_key())
     make_request(home, "alice", ek=util.b64e(big))
     refused(home, "alice", "ML-KEM-768")
 
