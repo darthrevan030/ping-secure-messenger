@@ -9,7 +9,6 @@ demo/ is in .gitignore. Passphrases are typed in, never stored.
 """
 import json
 import sys
-from getpass import getpass
 from pathlib import Path
 
 from cryptography import x509
@@ -18,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ping import ca, pki, util  # noqa: E402
+from ping.cli import read_secret  # noqa: E402
 
 HOME = Path("demo")
 PIN_FILE = HOME / "pinned_root.txt"   # in the real app the pin is sealed in trust.json
@@ -26,10 +26,10 @@ USERS = ["alice", "bob"]
 
 def ask_passphrase(label: str) -> str:
     while True:
-        pw = getpass(f"{label} passphrase ({ca.MIN_PASSPHRASE}+ characters): ")
+        pw = read_secret(f"{label} passphrase ({ca.MIN_PASSPHRASE}+ characters): ")
         if len(pw) < ca.MIN_PASSPHRASE:
             print("  too short")
-        elif getpass("  repeat it: ") != pw:
+        elif read_secret("  repeat it: ") != pw:
             print("  they don't match")
         else:
             return pw
@@ -108,7 +108,7 @@ def check():
     print("\nOpening the Sub-CA key file (pki/sub.key.json), twice:")
     for attempt in ("1/2 type the REAL Sub-CA passphrase: ",
                     "2/2 now type a WRONG one: "):
-        pw = getpass(attempt)
+        pw = read_secret(attempt)
         try:
             ca.open_ca_key(HOME, "sub", pw)
             print("  [OK]       opened, and it matches sub.crt.pem")
