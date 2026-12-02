@@ -229,3 +229,33 @@ def test_repl_trace_toggle(tmp_home, capsys):
 def test_repl_ctrl_c_at_the_prompt_keeps_the_session(tmp_home):
     code, out = run(tmp_home, [], [], [KeyboardInterrupt(), "help", "quit"])
     assert code == 0 and "init-pki" in out.text
+
+
+# ---------- logging out from inside a conversation ----------
+
+def test_logout_from_a_conversation_returns_to_the_session_for_the_next_user(world):
+    h, pw = world["home"], world["pw"]
+    code, out = run(h, [], [pw, pw], [
+        "login", "alice", "open bobby", "hi bobby", "/logout",
+        "login", "bobby", "open alice", "/logout",          # any user, same session
+        "quit",
+    ])
+    assert code == 0, out.text
+    assert out.text.count("Bye.") == 2
+    assert "alice: hi bobby" in out.text                   # bobby read it after alice logged out
+
+
+def test_logout_from_a_conversation_ends_a_one_command_login(world):
+    code, out = run(world["home"], ["login"], [world["pw"]],
+                    ["alice", "open bobby", "/logout", "fingerprints"])
+    assert code == 0 and "Bye." in out.text
+    assert "root (pinned)" not in out.text                 # nothing after /logout was run
+    assert "(sent)" not in out.text                        # /logout is a command, not a message
+
+
+def test_mistyped_slash_command_is_never_sent(world):
+    h, pw = world["home"], world["pw"]
+    code, out = run(h, ["login"], [pw], ["alice", "open bobby", "/logut", "/back", "logout"])
+    assert "unknown command '/logut'" in out.text and "(sent)" not in out.text
+    code, out = run(h, ["login"], [pw], ["bobby", "open alice", "/back", "logout"])
+    assert "/logut" not in out.text and "no messages yet" in out.text
