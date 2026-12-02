@@ -25,8 +25,19 @@ uv sync
 
 ## Usage
 
-All state lives in `--home` (default `./ping_data`, git-ignored). Passwords and passphrases are
-read with a hidden prompt, never from the command line.
+All state lives in `--home` (default `./ping_data`, git-ignored). The default is relative to the
+folder you run the command from, so run every command from the same place, or pass the same
+`--home` each time. Passwords and passphrases are read with a hidden prompt, never from the
+command line.
+
+```text
+ping_data/
+  pki/        root.crt.pem  sub.crt.pem  root.key.json  sub.key.json   # CA keys sealed by passphrase
+  requests/   <user>.json                                              # sign-ups waiting for approval
+  certs/      <user>/sign.crt.pem  <user>/kem.crt.pem                  # issued certificates
+  users/      <user>/account.json  sign.key.json  kem.key.json  trust.json  seq/<peer>.json
+  mail/       <a>__<b>/<msg_id>.json                                   # encrypted, signed envelopes
+```
 
 ```sh
 # CA administrator (offline): create the Root and Sub-CA, then approve sign-ups
@@ -50,6 +61,7 @@ Add `--trace` before the command to print every cryptographic step with algorith
 uv run python scripts/tamper_demo.py        # 10 attacks, each must print REJECTED
 uv run python scripts/pqc_lab.py            # PQC sizes, timings and behaviour
 uv run python scripts/pki_walkthrough.py    # the PKI step by step
+uv run python scripts/flow_check.py         # every flow through the real CLI, PASS/FAIL per check
 ```
 
 ## Tests
