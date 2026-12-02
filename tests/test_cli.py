@@ -6,12 +6,6 @@ from cryptography.hazmat.primitives import serialization as ser
 from ping import cli, messaging, util
 
 
-@pytest.fixture(autouse=True)
-def restore_messaging_pki(monkeypatch):
-    # cli.main installs a bridge into messaging.pki; put the original back after each test.
-    monkeypatch.setattr(messaging, "pki", messaging.pki)
-
-
 class Script:
     """Feeds scripted answers to getpass and input, and records everything printed."""
 
