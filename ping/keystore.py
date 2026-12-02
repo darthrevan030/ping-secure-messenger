@@ -78,25 +78,20 @@ class Session:
     k_file: bytes = field(repr=False)  # seals per-user state such as sequence counters
 
 
-def _spki(priv) -> bytes:
-    return priv.public_key().public_bytes(
-        ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo
-    )
-
-
-def _pkcs8(priv) -> bytes:
+def pkcs8(priv) -> bytes:
+    """Private key as unencrypted PKCS#8 DER: the payload that goes inside a sealed container."""
     return priv.private_bytes(ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption())
 
 
 def _keys_from(sign_priv, kem_priv) -> UserKeys:
-    return UserKeys(sign_priv, kem_priv, _spki(sign_priv), _spki(kem_priv))
+    return UserKeys(sign_priv, kem_priv, util.spki(sign_priv.public_key()), util.spki(kem_priv.public_key()))
 
 
 def generate_user_keys() -> UserKeys:
     return _keys_from(mldsa.MLDSA65PrivateKey.generate(), mlkem.MLKEM768PrivateKey.generate())
 
 
-def _user_dir(home, user: str) -> Path:
+def user_dir(home, user: str) -> Path:
     return Path(home) / "users" / util.valid_username(user)
 
 
@@ -118,20 +113,20 @@ def _read_container(path: Path, user: str, role: str, k_file: bytes) -> tuple[di
 
 
 def write_user_keys(home, user: str, keys: UserKeys, k_file: bytes) -> None:
-    d = _user_dir(home, user)
+    d = user_dir(home, user)
     for name, role, priv, pub_der in (
         ("sign.key.json", "user-sign", keys.sign_priv, keys.sign_pub_der),
         ("kem.key.json", "user-kem", keys.kem_priv, keys.kem_pub_der),
     ):
         container = seal(
-            _pkcs8(priv), k_file, owner=user, role=role,
+            pkcs8(priv), k_file, owner=user, role=role,
             pub_fp=util.fingerprint(pub_der), kdf="user-login",
         )
         _write_container(d / name, container)
 
 
 def load_user_keys(home, user: str, k_file: bytes) -> UserKeys:
-    d = _user_dir(home, user)
+    d = user_dir(home, user)
     loaded = []
     for name, role, cls in (
         ("sign.key.json", "user-sign", mldsa.MLDSA65PrivateKey),
@@ -141,7 +136,7 @@ def load_user_keys(home, user: str, k_file: bytes) -> UserKeys:
         priv = ser.load_der_private_key(der, None)
         if not isinstance(priv, cls):
             raise ValueError(f"{name}: wrong key type")
-        if util.fingerprint(_spki(priv)) != container["pub_fp"]:
+        if util.fingerprint(util.spki(priv.public_key())) != container["pub_fp"]:
             raise ValueError(f"{name}: pub_fp mismatch")
         loaded.append(priv)
     return _keys_from(*loaded)
@@ -152,12 +147,12 @@ def write_trust(home, user: str, root_fp: str, k_file: bytes) -> None:
         root_fp.encode("utf-8"), k_file, owner=user, role="user-trust",
         pub_fp=root_fp, kdf="user-login",
     )
-    _write_container(_user_dir(home, user) / "trust.json", container)
+    _write_container(user_dir(home, user) / "trust.json", container)
 
 
 def read_trust(home, user: str, k_file: bytes) -> str:
     container, payload = _read_container(
-        _user_dir(home, user) / "trust.json", user, "user-trust", k_file
+        user_dir(home, user) / "trust.json", user, "user-trust", k_file
     )
     root_fp = payload.decode("utf-8")
     if root_fp != container["pub_fp"]:
@@ -166,7 +161,7 @@ def read_trust(home, user: str, k_file: bytes) -> str:
 
 
 def _seq_path(home, user: str, peer: str) -> Path:
-    return _user_dir(home, user) / "seq" / f"{util.valid_username(peer)}.json"
+    return user_dir(home, user) / "seq" / f"{util.valid_username(peer)}.json"
 
 
 def read_seq(home, user: str, peer: str, k_file: bytes) -> int:
