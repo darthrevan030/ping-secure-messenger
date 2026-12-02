@@ -3,7 +3,7 @@ import json
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from ping import keystore, messaging, util
+from ping import ca, keystore, messaging, util
 from tests.messaging_helpers import assert_only_rejected, envelope_path, msgs
 
 K = b"k" * 32
@@ -98,17 +98,19 @@ class TestSeqIsNeverReused:
 
 
 class TestCertificateRenewal:
-    def test_history_survives_expiry_and_renewal_with_same_keys(self, env, alice, bob):
+    def test_history_survives_expiry_and_renewal_with_same_keys(self, env, alice, bob, past_expiry):
         messaging.send(alice, "bobby", "before expiry 0")
         messaging.send(alice, "bobby", "before expiry 1")
-        env.reissue("alice", expired=True)
+        later = past_expiry()
         # while the certificate is expired, her messages are refused, loudly
         items = messaging.open_conversation(bob, "alice")
         assert not msgs(items)
         assert all("sender certificate" in r.reason for r in items)
-        # she sends while expired: the sealed counter keeps numbering from 2
+        # bobby has renewed, alice not yet; she sends while expired and the sealed counter
+        # keeps numbering from 2 (her own expired messages can't be verified to count them)
+        ca.renew(env.home, "bobby", env.SUB_PASS, now=later)
         messaging.send(alice, "bobby", "sent while expired")
-        env.reissue("alice")  # the CA renews: same keys, fresh validity
+        ca.renew(env.home, "alice", env.SUB_PASS, now=later)  # same keys, fresh validity
         items = messaging.open_conversation(bob, "alice")
         assert [m.text for m in msgs(items)] == [
             "before expiry 0", "before expiry 1", "sent while expired",
@@ -118,7 +120,7 @@ class TestCertificateRenewal:
 
     def test_renewal_with_a_different_signing_key_does_not_vouch_for_old_messages(self, env, alice, bob):
         messaging.send(alice, "bobby", "signed by the old key")
-        env.reissue("alice", new_sign_key=True)
+        env.rotate_sign_key("alice")
         assert_only_rejected(messaging.open_conversation(bob, "alice"), "sender key mismatch")
 
 
