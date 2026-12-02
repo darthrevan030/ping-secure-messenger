@@ -282,7 +282,7 @@ messaging.open_conversation(session, peer) -> list[Message | Rejected | Warning]
 
 - `messaging` needs the sender's keys, so it takes a `Session` (not `home, me`). `verify_chain` takes `home` because it must find the Sub-CA and Root certificates in `pki/`.
 - Each partner writes the tests for the other's modules. In practice the implementer writes tests first, and the partner reviews them and adds the negative cases. Both are responsible for understanding the whole system.
-- **Status (Person A):** `util`, `auth`, `keystore`, `messaging` and `pqc_lab` are built and tested against a test-only stand-in for `pki`. Left for A: switch `messaging` to the `home` form of `verify_chain` and run it against B's real `pki` (see `plan-person-a.md`, Tasks 8–9).
+- **Status (2026-12-02): integrated.** Both halves are on `main`. `messaging` calls the `home` form of `verify_chain`, the messaging tests run against the real `pki` / `ca` / `accounts` (`tests/real_env.py`; the stand-in is gone), and `tests/test_e2e.py` covers sign-up → approve → login → send → read, expiry and renewal through `cli.main`. The app runs as `uv run python -m ping …` (no console script). Left: the report, and rehearsing the demo.
 
 ## 13. Tests (`uv run pytest`, fast Scrypt parameters)
 
