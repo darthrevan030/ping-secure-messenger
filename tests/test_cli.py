@@ -1,4 +1,6 @@
+import io
 import secrets
+import sys
 
 import pytest
 from cryptography.hazmat.primitives import serialization as ser
@@ -158,3 +160,21 @@ def test_mismatched_password_at_signup(world):
 def test_util_trace_is_off_after_main(world):
     run(world["home"], ["ca", "list"], trace=True)
     assert util._trace_on is False
+
+
+def test_read_secret_reads_a_plain_line_when_input_is_piped(monkeypatch):
+    # Piped input (scripts, CI): getpass would warn and grab /dev/tty on POSIX, or read the
+    # console instead of the pipe on Windows. A plain line works the same everywhere.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("piped secret\n"))
+    monkeypatch.setattr(cli._getpass, "getpass", lambda prompt="": pytest.fail("getpass used"))
+    assert cli.read_secret("Password: ") == "piped secret"
+
+
+def test_read_secret_uses_getpass_at_a_terminal(monkeypatch):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    monkeypatch.setattr(cli._getpass, "getpass", lambda prompt="": "hidden")
+    assert cli.read_secret("Password: ") == "hidden"
