@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cryptography.hazmat.primitives import serialization as ser  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import mlkem  # noqa: E402
 
-from ping import accounts, cli, messaging, pki, util  # noqa: E402
+from ping import accounts, messaging, pki, util  # noqa: E402
 from tests.messaging_helpers import forge  # noqa: E402  (hand-built envelopes, on purpose)
 from tests.real_env import RealEnv  # noqa: E402
 
@@ -170,7 +170,6 @@ def run(home=None) -> list[tuple[str, bool, str]]:
         home = Path(tmp) / "home"
     try:
         env = RealEnv(home)
-        cli.bridge_messaging(home)        # until Person A's Task 9; harmless afterwards
         sessions = {u: env.add_user(u) for u in ("alice", "bobby", "carol", "mallory")}
         results = []
         for name, attack in attacks(env, sessions):
