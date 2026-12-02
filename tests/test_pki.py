@@ -41,7 +41,7 @@ def rejected(c, cert, purpose, text, user="alice", **kw):
 def raw_cert(subject, issuer, pub, signer, *, ca, path_length=None, ku=pki.KU_SIGN, san=None, days=365):
     """A certificate built directly with cryptography, to break one property at a time."""
     now = dt.datetime.now(dt.timezone.utc)
-    b = (x509.CertificateBuilder().subject_name(pki._name(subject)).issuer_name(pki._name(issuer))
+    b = (x509.CertificateBuilder().subject_name(pki.x509_name(subject)).issuer_name(pki.x509_name(issuer))
          .public_key(pub).serial_number(x509.random_serial_number())
          .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=days))
          .add_extension(x509.BasicConstraints(ca=ca, path_length=path_length), critical=True)
