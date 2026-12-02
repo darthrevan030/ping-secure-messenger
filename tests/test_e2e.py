@@ -7,7 +7,7 @@ import secrets
 import pytest
 from cryptography.hazmat.primitives import serialization as ser
 
-from ping import accounts, messaging, pki
+from ping import accounts, pki, util
 from tests.test_cli import run
 
 
@@ -38,11 +38,10 @@ def chat(w, user, peer, *lines):
     return s.text
 
 
-def move_clocks(monkeypatch, days):
-    """Every module's idea of "now" jumps forward together (login, reading, and the CA)."""
-    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
-    for mod in (accounts, messaging, pki):
-        monkeypatch.setattr(mod, "_now", lambda: later)
+def move_clock(monkeypatch, days):
+    """"Now" jumps forward for every module at once (login, reading, and the CA)."""
+    later = util.now() + dt.timedelta(days=days)
+    monkeypatch.setattr(util, "now", lambda: later)
 
 
 def test_signup_approve_login_send_read_without_leaking_secrets(install, capsys, caplog):
@@ -85,7 +84,7 @@ def test_expired_certificates_then_renewal_restores_the_history(install, monkeyp
         approve(w, u)
     chat(w, "alice", "bobby", "written last year")
 
-    move_clocks(monkeypatch, pki.USER_DAYS + 30)
+    move_clock(monkeypatch, pki.USER_DAYS + 30)
     code, s = run(h, ["login"], [w["pw"]], ["bobby"])
     assert code == 1 and "certificate expired: ask the CA to renew" in s.text
 
