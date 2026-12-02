@@ -243,6 +243,28 @@ def test_renew_refuses_unknown_user_and_wrong_passphrase(home):
         ca.renew(home["path"], "alice", home["root_pass"])
 
 
+@pytest.mark.parametrize("planted", ["rogue CA", "another user's certificate"])
+def test_renew_refuses_certificates_it_did_not_issue_for_that_user(home, planted):
+    """certs/ is in the shared folder: renewing must not re-certify a key someone put there."""
+    make_request(home, "alice")
+    ca.approve(home["path"], "alice", home["sub_pass"])
+    sign = home["path"] / "certs" / "alice" / "sign.crt.pem"
+    if planted == "rogue CA":
+        rogue_key, rogue_cert = pki.create_sub(*pki.create_root())
+        attacker = mldsa.MLDSA65PrivateKey.generate().public_key()
+        fake = pki.issue_user_cert(rogue_key, rogue_cert, "alice", attacker, "sign")
+    else:
+        make_request(home, "mallory")
+        ca.approve(home["path"], "mallory", home["sub_pass"])
+        fake = pki.load_cert(home["path"], "mallory", "sign")
+    sign.write_bytes(fake.public_bytes(ser.Encoding.PEM))
+    kem_before = (home["path"] / "certs" / "alice" / "kem.crt.pem").read_bytes()
+    with pytest.raises(ca.CAError, match="not issued by this CA for 'alice'"):
+        ca.renew(home["path"], "alice", home["sub_pass"])
+    assert sign.read_bytes() == fake.public_bytes(ser.Encoding.PEM)          # nothing re-certified
+    assert (home["path"] / "certs" / "alice" / "kem.crt.pem").read_bytes() == kem_before
+
+
 def test_request_file_naming_another_user_refused(home):
     """requests/alice.json whose content says it is bobby's request."""
     sk, dk = mldsa.MLDSA65PrivateKey.generate(), mlkem.MLKEM768PrivateKey.generate()
