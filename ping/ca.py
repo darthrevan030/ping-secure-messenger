@@ -202,6 +202,16 @@ def renew(home, user: str, sub_pass: str, now=None) -> None:
     except FileNotFoundError:
         raise CAError(f"{user!r} has no certificates to renew") from None
     sub_key, sub_cert = _open_ca_key(home, "sub", sub_pass)
+    # certs/ is in the shared folder: only re-certify keys this Sub-CA already certified for
+    # this user. Expiry is ignored on purpose (that is what renewing is for).
+    for purpose, cert in old.items():
+        try:
+            cert.verify_directly_issued_by(sub_cert)
+            issued_here = pki._cn(cert.subject) == user
+        except Exception:  # noqa: BLE001  InvalidSignature, ValueError, TypeError: all mean "not ours"
+            issued_here = False
+        if not issued_here:
+            raise CAError(f"{purpose} certificate was not issued by this CA for {user!r}: refusing to renew")
     for purpose in pki.PURPOSES:                    # same keys, new validity window
         cert = pki.issue_user_cert(sub_key, sub_cert, user, old[purpose].public_key(), purpose, now)
         util.atomic_write(Path(home) / "certs" / user / f"{purpose}.crt.pem",
