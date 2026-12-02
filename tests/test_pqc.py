@@ -1,7 +1,7 @@
-"""Checks of PQC behaviour the report relies on (§10).
+"""Checks of the PQC behaviour the design relies on (README, "Testing and demos").
 
 Several of these exercise the `cryptography` library, not our code: they are what
-makes the report's claims (sizes, implicit rejection, context separation) true on
+makes the README's claims (sizes, implicit rejection, context separation) true on
 this machine, and `scripts/pqc_lab.py` is what prints them.
 """
 
@@ -40,7 +40,7 @@ def test_mldsa_signing_is_randomized():
     assert a != b
 
 
-def test_sizes_match_report_table():
+def test_sizes_match_the_readme():
     sizes = pqc_lab.sizes()
     assert sizes["ML-DSA-65"] == {"pk": 1952, "sig": 3309}
     assert sizes["ML-KEM-768"] == {"pk": 1184, "ct": 1088}
