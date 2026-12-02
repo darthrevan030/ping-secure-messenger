@@ -21,7 +21,7 @@ Tasks 1–7 are built on branch `feat/sam/crypto-core-messenging` (100 passed, 1
 - **Test layout:** `test_messaging.py` (send/read), `test_messaging_rejections.py`, `test_messaging_robustness.py`, `test_seq_counter.py`, with helpers in `tests/messaging_helpers.py`.
 - **Ruling:** "copies differ" is shown only to the reader whose copy mismatches the signed commitment (one commitment can't match both texts).
 
-Still open: Task 8 (integrate with B's real `pki`, write `test_pki` / `test_e2e`) and Task 9 below.
+**Update (2026-12-02): Tasks 8 and 9 done.** `messaging` passes `session.home` to `verify_chain` and imports `pki` directly; B's temporary `cli.bridge_messaging` is removed. The `env` fixture is now `tests/real_env.RealEnv` (real `init_pki` → `signup` → `approve` → `login`), with a rogue Sub-CA (`issuer=env.rogue`) and `rotate_sign_key`; `tests/pki_fixture.py` is deleted. Expiry tests move `messaging._now` forward (`past_expiry` fixture) and renew through `ca.renew`. All messaging tests passed unchanged against the real `verify_chain`, so no stand-in/real discrepancy was found. `test_pki` was already written by B; `tests/test_e2e.py` is added.
 
 ## Global Constraints
 
