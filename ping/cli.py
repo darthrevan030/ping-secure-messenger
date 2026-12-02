@@ -13,10 +13,7 @@ import datetime as dt
 import getpass as _getpass
 import os
 import sys
-import types
 from pathlib import Path
-
-from cryptography import x509
 
 from ping import accounts, ca, messaging, pki, util
 
@@ -53,23 +50,6 @@ def read_secret(prompt: str) -> str:
         else:
             chars.append(ch)
             print("*", end="", flush=True)
-
-
-# ---------- temporary bridge until Person A's Task 9 ----------
-
-def bridge_messaging(home) -> None:
-    """Person A's messaging still calls pki.verify_chain(cert, ...) without `home`
-    (A's Task 9 changes that). Until then, insert `home` here. Once A's code passes
-    `home` itself, calls go straight through, so this is harmless and can then be deleted."""
-    home = Path(home)
-
-    def verify_chain(*args, **kwargs):
-        if args and isinstance(args[0], x509.Certificate):
-            return pki.verify_chain(home, *args, **kwargs)
-        return pki.verify_chain(*args, **kwargs)
-
-    messaging.pki = types.SimpleNamespace(ChainError=pki.ChainError, load_cert=pki.load_cert,
-                                          verify_chain=verify_chain)
 
 
 # ---------- rendering ----------
@@ -255,7 +235,6 @@ def main(argv=None, *, getpass=read_secret, input_fn=input, out=print) -> int:
     except SystemExit as e:                      # --help
         return int(e.code or 0)
     util.set_trace(args.trace)
-    bridge_messaging(args.home)
     commands = {"init-pki": _cmd_init_pki, "ca": _cmd_ca, "signup": _cmd_signup, "login": _cmd_login}
     try:
         return commands[args.cmd](args, getpass, input_fn, out)
