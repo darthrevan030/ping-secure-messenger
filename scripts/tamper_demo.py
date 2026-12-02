@@ -198,4 +198,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    util.utf8_stdio()
     sys.exit(main())
