@@ -3,6 +3,7 @@
 import base64
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import re
@@ -94,7 +95,8 @@ def utf8_stdio() -> None:
     code page (e.g. cp1252) whenever input or output is redirected, and printing ⚠, ✔ or an
     emoji in a message crashes. A no-op on macOS, Linux and a real Windows console."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if stream is not None:              # None under pythonw (no console at all)
+        # Skip streams an IDE or test runner replaced, and None under pythonw (no console).
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
 
 
