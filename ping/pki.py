@@ -46,28 +46,23 @@ class ChainError(Exception):
 
 # Let us set up functions that will be often used, each explained in the line before def.
 
-# Actual time given in UTC time
-def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-# Picks a common name
-def _name(cn: str) -> x509.Name:
+# An X.509 name holding just a common name
+def x509_name(cn: str) -> x509.Name:
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
 
 
-# Public key in SubjectPublicKeyInfo DER (binary) form.
-# We use DER instead of PEM because PEM is base64 with headers, so a line break or a single
-# extra space would change the fingerprint without changing the key.
-def _spki(public_key) -> bytes:
-    return public_key.public_bytes(serialization.Encoding.DER,
-                                   serialization.PublicFormat.SubjectPublicKeyInfo)
+# The single common name in an X.509 name ("" if there is not exactly one)
+def common_name(name: x509.Name) -> str:
+    cns = name.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return cns[0].value if len(cns) == 1 else ""
 
 
-# Root fingerprint: SHA-256 (hex) of the Root's public key. This is what every user
-# confirms at sign-up and keeps sealed in trust.json (the pin).
+# Root fingerprint: SHA-256 (hex) of the Root's public key in DER form (util.spki).
+# DER, not PEM: in PEM a line break or an extra space would change the fingerprint
+# without changing the key. This is what every user confirms at sign-up and keeps
+# sealed in trust.json (the pin).
 def root_fingerprint(root_cert: x509.Certificate) -> str:
-    return util.fingerprint(_spki(root_cert.public_key()))
+    return util.fingerprint(util.spki(root_cert.public_key()))
 
 
 # The message a user signs to tie their KEM key to their signing key (see ca.approve).
@@ -75,18 +70,34 @@ def bind_message(user: str, ek_der: bytes) -> bytes:
     return util.canon({"user": user, "ek_fp": util.fingerprint(ek_der)})
 
 
-# load_cert and _load_pem read certificates in PEM format: the text
-# format (it starts with -----BEGIN CERTIFICATE-----) that can be opened and inspected.
+# The certificates are stored in PEM format: the text format (it starts with
+# -----BEGIN CERTIFICATE-----) that can be opened and inspected.
+def load_pem(path) -> x509.Certificate:
+    return x509.load_pem_x509_certificate(Path(path).read_bytes())
+
+
+def pki_dir(home) -> Path:
+    return Path(home) / "pki"
+
+
+def load_ca_cert(home, which: str) -> x509.Certificate:
+    """pki/root.crt.pem or pki/sub.crt.pem (which = "root" | "sub")."""
+    return load_pem(pki_dir(home) / f"{which}.crt.pem")
+
+
+def write_pem(path, cert: x509.Certificate) -> None:
+    util.atomic_write(path, cert.public_bytes(serialization.Encoding.PEM), 0o644)   # public: world-readable
+
+
+def cert_dir(home, user: str) -> Path:
+    return Path(home) / "certs" / util.valid_username(user)
+
+
 def load_cert(home, user: str, purpose: str) -> x509.Certificate:
     """certs/<user>/<purpose>.crt.pem. FileNotFoundError if the user has none yet."""
     if purpose not in PURPOSES:
         raise ValueError("purpose must be 'sign' or 'kem'")
-    path = Path(home) / "certs" / util.valid_username(user) / f"{purpose}.crt.pem"
-    return _load_pem(path)
-
-
-def _load_pem(path) -> x509.Certificate:
-    return x509.load_pem_x509_certificate(Path(path).read_bytes())
+    return load_pem(cert_dir(home, user) / f"{purpose}.crt.pem")
 
 
 # ---------- building certificates ----------
@@ -94,11 +105,11 @@ def _load_pem(path) -> x509.Certificate:
 # Building certificates rely on the next function, and it is used by the three types of certificates: Root, Sub-CA and user
 def _build_cert(*, subject: str, issuer: str, public_key, signer, days: int, now,
                 ca: bool, path_length, key_usage: x509.KeyUsage, san_user: str | None = None):
-    now = now or _now()
+    now = now or util.now()
     builder = (
         x509.CertificateBuilder()
-        .subject_name(_name(subject))   # 1. Who the certificate is for
-        .issuer_name(_name(issuer))     # 2. Who signs it
+        .subject_name(x509_name(subject))   # 1. Who the certificate is for
+        .issuer_name(x509_name(issuer))     # 2. Who signs it
         .public_key(public_key)         # 3. The key being certified
         .serial_number(x509.random_serial_number()) # 4. Random serial number
         .not_valid_before(now - CLOCK_SKEW)          # 5. Validity window
@@ -114,23 +125,27 @@ def _build_cert(*, subject: str, issuer: str, public_key, signer, days: int, now
     return builder.sign(signer, None)
 
 
+def _trace_cert(what: str, cert: x509.Certificate) -> None:
+    util.trace(f"{what} -> cert {len(cert.public_bytes(serialization.Encoding.DER))} B")
+
+
 def create_root(now=None):
     """New Root CA: ML-DSA-87 key and self-signed certificate (CA, path length 1)."""
     key = mldsa.MLDSA87PrivateKey.generate()
     cert = _build_cert(subject=ROOT_NAME, issuer=ROOT_NAME, public_key=key.public_key(),
                        signer=key, days=ROOT_DAYS, now=now, ca=True, path_length=1,
                        key_usage=KU_CA)
-    util.trace(f"ML-DSA-87.KeyGen + self-sign Root -> cert {len(cert.public_bytes(serialization.Encoding.DER))} B")
+    _trace_cert("ML-DSA-87.KeyGen + self-sign Root", cert)
     return key, cert
 
 
 def create_sub(root_key, root_cert, now=None):
     """New Sub-CA: ML-DSA-65 key, certificate signed by the Root (CA, path length 0)."""
     key = mldsa.MLDSA65PrivateKey.generate()
-    cert = _build_cert(subject=SUB_NAME, issuer=_cn(root_cert.subject), public_key=key.public_key(),
+    cert = _build_cert(subject=SUB_NAME, issuer=common_name(root_cert.subject), public_key=key.public_key(),
                        signer=root_key, days=SUB_DAYS, now=now, ca=True, path_length=0,
                        key_usage=KU_CA)
-    util.trace(f"ML-DSA-65.KeyGen + Root signs Sub-CA -> cert {len(cert.public_bytes(serialization.Encoding.DER))} B")
+    _trace_cert("ML-DSA-65.KeyGen + Root signs Sub-CA", cert)
     return key, cert
 
 
@@ -148,16 +163,11 @@ def issue_user_cert(sub_key, sub_cert, user: str, public_key, purpose: str, now=
         key_usage = KU_KEM
     else:
         raise ValueError("purpose must be 'sign' or 'kem'")
-    cert = _build_cert(subject=user, issuer=_cn(sub_cert.subject), public_key=public_key,
+    cert = _build_cert(subject=user, issuer=common_name(sub_cert.subject), public_key=public_key,
                        signer=sub_key, days=USER_DAYS, now=now, ca=False, path_length=None,
                        key_usage=key_usage, san_user=user)
-    util.trace(f"Sub-CA ML-DSA-65.Sign {purpose} cert for {user} -> {len(cert.public_bytes(serialization.Encoding.DER))} B")
+    _trace_cert(f"Sub-CA ML-DSA-65.Sign {purpose} cert for {user}", cert)
     return cert
-
-
-def _cn(name: x509.Name) -> str:
-    cns = name.get_attributes_for_oid(NameOID.COMMON_NAME)
-    return cns[0].value if len(cns) == 1 else ""
 
 
 # ---------- verification, run on every use of a public key ----------
@@ -190,9 +200,8 @@ def verify_chain(home, cert: x509.Certificate, purpose: str, user: str,
     `user`, chained to the pinned Root. Returns None, raises ChainError."""
     if purpose not in PURPOSES:
         raise ValueError("purpose must be 'sign' or 'kem'")
-    at = at or _now()
-    root = _load_pem(Path(home) / "pki" / "root.crt.pem")
-    sub = _load_pem(Path(home) / "pki" / "sub.crt.pem")
+    at = at or util.now()
+    root, sub = load_ca_cert(home, "root"), load_ca_cert(home, "sub")
 
     # 1. Trust anchor: the shared root file must be the Root this user pinned.
     if root_fingerprint(root) != pinned_root_fp:
@@ -235,7 +244,7 @@ def verify_chain(home, cert: x509.Certificate, purpose: str, user: str,
         raise ChainError("wrong key usage: not a KEM certificate")
 
     # 7. Identity: CN and SAN must both name the expected user.
-    if _cn(cert.subject) != user:
+    if common_name(cert.subject) != user:
         raise ChainError(f"wrong subject: certificate is not for {user!r}")
     san = _ext(cert, x509.SubjectAlternativeName, "user")
     if san.get_values_for_type(x509.UniformResourceIdentifier) != [f"ping:user:{user}"]:
