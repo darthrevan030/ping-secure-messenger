@@ -71,6 +71,9 @@ def my_conversations(home, me: str) -> list[str]:
 
 # ---------- commands ----------
 
+MENU_HELP = "Commands: chats, open <peer>, fingerprints, logout"
+CHAT_HELP = "type a message and press Enter; /refresh reloads, /back leaves, /logout logs out"
+
 def _new_secret(getpass, label: str) -> str:
     first = getpass(f"{label} ({ca.MIN_PASSPHRASE}+ characters): ")
     if getpass("  repeat it: ") != first:
@@ -122,42 +125,50 @@ def _cmd_signup(args, getpass, input_fn, out) -> int:
 def _cmd_login(args, getpass, input_fn, out) -> int:
     user = input_fn("Username: ").strip()
     session = accounts.login(args.home, user, getpass("Password: "))
-    out(f"Logged in as {session.user}. Commands: chats, open <peer>, fingerprints, logout")
+    out(f"Logged in as {session.user}. {MENU_HELP}")
     _menu(session, input_fn, out)
     return 0
 
 
 def _menu(session, input_fn, out) -> None:
-    while True:
-        try:
-            line = input_fn(f"{session.user}> ").strip()
-        except EOFError:
-            line = "logout"
-        cmd, _, rest = line.partition(" ")
-        try:
-            if cmd == "logout":
-                out("Bye.")
-                return
-            if cmd == "chats":
-                peers = my_conversations(session.home, session.user)
-                out("\n".join(peers) if peers else "(no conversations yet: try `open <peer>`)")
-            elif cmd == "fingerprints":
-                for label, fp in accounts.fingerprints(session).items():
-                    out(f"  {label:14} {fp}")
-            elif cmd == "open":
-                if not rest.strip():
-                    out("usage: open <peer>")
-                else:
-                    _conversation(session, rest.strip(), input_fn, out)
-            elif cmd in ("", "help"):
-                out("Commands: chats, open <peer>, fingerprints, logout")
-            else:
-                out(f"unknown command {cmd!r}. Commands: chats, open <peer>, fingerprints, logout")
-        except HANDLED as e:
-            out(f"error: {e}")
+    """The logged-in menu, until the user logs out (here or from inside a conversation)."""
+    while not _menu_command(session, input_fn, out):
+        pass
+    out("Bye.")
 
 
-def _conversation(session, peer: str, input_fn, out) -> None:
+def _menu_command(session, input_fn, out) -> bool:
+    """Read and run one menu command. True means log out."""
+    try:
+        line = input_fn(f"{session.user}> ").strip()
+    except EOFError:
+        return True
+    cmd, _, rest = line.partition(" ")
+    peer = rest.strip()
+    try:
+        if cmd == "logout":
+            return True
+        if cmd == "open" and peer:
+            return _conversation(session, peer, input_fn, out)
+        if cmd == "open":
+            out("usage: open <peer>")
+        elif cmd == "chats":
+            peers = my_conversations(session.home, session.user)
+            out("\n".join(peers) if peers else "(no conversations yet: try `open <peer>`)")
+        elif cmd == "fingerprints":
+            for label, fp in accounts.fingerprints(session).items():
+                out(f"  {label:14} {fp}")
+        elif cmd in ("", "help"):
+            out(MENU_HELP)
+        else:
+            out(f"unknown command {cmd!r}. {MENU_HELP}")
+    except HANDLED as e:
+        out(f"error: {e}")
+    return False
+
+
+def _conversation(session, peer: str, input_fn, out) -> bool:
+    """Show the conversation, then send each line typed. Returns True for /logout."""
     def show():
         items = messaging.open_conversation(session, peer)
         out(f"--- conversation with {peer} ---")
@@ -165,19 +176,23 @@ def _conversation(session, peer: str, input_fn, out) -> None:
             out(render(item))
         if not items:
             out("(no messages yet)")
-        out("--- type a message and press Enter; /refresh to reload, /back to leave ---")
+        out(f"--- {CHAT_HELP} ---")
 
     show()
     while True:
         try:
-            text = input_fn(f"{session.user} -> {peer}> ")
+            text = input_fn(f"{session.user} -> {peer}> ").strip()
         except EOFError:
-            return
-        if text.strip() == "/back":
-            return
-        if text.strip() == "/refresh":
+            return False
+        if text == "/logout":
+            return True
+        if text == "/back":
+            return False
+        if text == "/refresh":
             show()
-        elif text.strip():
+        elif text.startswith("/"):               # a mistyped command must never reach the peer
+            out(f"unknown command {text!r}: {CHAT_HELP}")
+        elif text:
             try:
                 messaging.send(session, peer, text)
                 out("(sent)")
