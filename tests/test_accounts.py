@@ -131,6 +131,18 @@ def test_wrong_password_and_unknown_user_are_indistinguishable(env, monkeypatch)
     assert errors[0] == errors[1] == "wrong username or password"
 
 
+@pytest.mark.parametrize("broken", [
+    {"v": 1, "user": "alice", "verifier": "AA"},                  # salt missing
+    {"v": 1, "user": "alice", "salt": 5, "verifier": "AA"},       # salt of the wrong type
+    {"v": 1, "user": "alice", "salt": "AA", "verifier": "x" * 5000},   # over the size limit
+])
+def test_malformed_account_file_is_a_login_error_not_a_crash(env, broken):
+    env.add_user("alice")
+    (env.home / "users" / "alice" / "account.json").write_text(json.dumps(broken))
+    with pytest.raises(accounts.LoginError, match="wrong username or password"):
+        accounts.login(env.home, "alice", env.PASSWORD)
+
+
 @pytest.mark.parametrize("victim", ["sign.key.json", "trust.json"])
 def test_tampered_key_file_is_reported_as_tampered(env, victim):
     env.add_user("alice")
