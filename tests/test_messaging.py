@@ -2,7 +2,7 @@ import pytest
 
 from ping import messaging
 from ping.messaging import Message
-from tests.pki_fixture import ChainError
+from ping.pki import ChainError
 
 
 from tests.messaging_helpers import msgs
@@ -60,7 +60,7 @@ class TestSendAndRead:
         assert len(msgs(messaging.open_conversation(bob, "alice"))[0].text) == 4096
 
     def test_send_refuses_unverifiable_recipient_cert(self, env, alice):
-        env.add_user("dave", ca=env.rogue)
+        env.add_user("dave", issuer=env.rogue)
         with pytest.raises(ChainError):
             messaging.send(alice, "dave", "hi")
         assert not (alice.home / "mail").exists()
