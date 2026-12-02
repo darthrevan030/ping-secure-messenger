@@ -2,12 +2,11 @@
 
     uv run python scripts/flow_check.py
 
-Each step runs `python -m ping` as a fresh process with the real Scrypt parameters, in a
-temporary folder that is deleted afterwards (your ./ping_data is never touched). Covers
-init-pki, sign-up, ca list / approve / renew, login, the chat menu, what ends up on disk,
-tampering seen through the CLI, and renewal. Prints PASS / FAIL per check and exits 1 if
-any check failed. Takes about half a minute.
+Each command runs `python -m ping` as a fresh process with the real Scrypt parameters, in a
+temporary folder that is deleted afterwards (./ping_data is never touched). Prints PASS / FAIL
+per check and exits 1 if any failed. Takes about half a minute.
 """
+import contextlib
 import json
 import os
 import re
@@ -19,203 +18,265 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+APPROVED = ("alice", "bobby")
+PENDING = "carol"                           # signs up, never approved
+HELLO, UNICODE, REPLY = "hello bobby", "héllo 🙂 ünïcode", "hi alice!"
 
 
-def run(base: Path) -> list[tuple[str, bool]]:
-    home = base / "home"
-    root_pp, sub_pp, pw = (secrets.token_urlsafe(16) for _ in range(3))
-    results = []
+class Abort(Exception):
+    """A step that later sections depend on failed."""
 
-    def ping(args, *lines, trace=False, at=home):
-        cmd = [sys.executable, "-m", "ping", "--home", str(at)] + (["--trace"] if trace else []) + args
-        # start_new_session: no controlling terminal, so getpass reads the scripted lines from stdin
-        p = subprocess.run(cmd, input="".join(line + "\n" for line in lines), capture_output=True,
-                           text=True, cwd=REPO, start_new_session=True, timeout=120)
-        if "Traceback" in p.stdout + p.stderr:
-            print(f"!!! TRACEBACK in {args}:\n{p.stderr[-2000:]}")
-        return p.returncode, p.stdout
 
-    def check(name, ok, detail=""):
-        results.append((name, ok))
-        print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"\n     -> {detail.strip()[-600:]}"))
+# ---------- helpers ----------
 
-    def new_pki(at):
-        return ping(["init-pki"], root_pp, root_pp, sub_pp, sub_pp, at=at)
-
-    # ---- init-pki ----
-    c, o = ping(["ca", "list"])
-    check("ca list before init-pki -> error", c == 1 and "init-pki" in o, o)
-    c, o = ping(["init-pki"], root_pp, root_pp + "x", sub_pp, sub_pp)
-    check("init-pki: mismatched repeat refused", c == 1 and "do not match" in o, o)
-    c, o = ping(["init-pki"], "short", "short", sub_pp, sub_pp)
-    check("init-pki: short passphrase refused", c == 1 and "12" in o, o)
-    c, o = ping(["init-pki"], root_pp, root_pp, root_pp, root_pp)
-    check("init-pki: equal Root and Sub-CA passphrases refused", c == 1 and "differ" in o, o)
-    check("failed init-pki leaves no pki/", not (home / "pki").exists())
-    c, o = new_pki(home)
-    fp = o.strip().splitlines()[-1].strip() if o.strip() else ""
-    check("init-pki succeeds and prints the Root fingerprint", c == 0 and len(fp) == 64, o)
-    before = {p.name: p.read_bytes() for p in (home / "pki").iterdir()}
-    c, o = new_pki(home)
-    check("init-pki twice refused, files unchanged",
-          c == 1 and before == {p.name: p.read_bytes() for p in (home / "pki").iterdir()}, o)
-    c, o = ping(["ca", "list"])
-    check("ca list empty", c == 0 and "no pending" in o, o)
-
-    # ---- sign-up ----
-    c, o = ping(["signup"], "Bob")
-    check("signup: bad username refused", c == 1 and "invalid username" in o, o)
-    c, o = ping(["signup"], "alice", "short", "short")
-    check("signup: short password refused", c == 1 and "12" in o, o)
-    c, o = ping(["signup"], "alice", pw, pw + "x")
-    check("signup: mismatched passwords refused", c == 1 and "do not match" in o, o)
-    c, o = ping(["signup"], "alice", pw, pw, "n")
-    check("signup: fingerprint not confirmed -> aborted, nothing left",
-          c == 1 and "aborted" in o and not (home / "users" / "alice").exists(), o)
-    for u in ("alice", "bobby", "carol"):
-        c, o = ping(["signup"], u, pw, pw, "y")
-        check(f"signup {u}", c == 0 and fp in o and "ca approve" in o, o)
-    c, o = ping(["signup"], "alice", pw, pw, "y")
-    check("signup: taken name refused", c == 1 and "taken" in o, o)
-
-    # ---- CA ----
-    c, o = ping(["ca", "list"])
-    check("ca list shows 3 pending", o.split() == ["alice", "bobby", "carol"], o)
-    c, o = ping(["ca", "approve", "alice"], "wrong-sub-passphrase")
-    check("approve: wrong passphrase refused, request kept",
-          c == 1 and "passphrase" in o and (home / "requests/alice.json").exists()
-          and not (home / "certs/alice").exists(), o)
-    c, o = ping(["ca", "approve", "../x"], sub_pp)
-    check("approve ../x refused", c == 1 and "invalid username" in o, o)
-    c, o = ping(["ca", "approve", "nobody"], sub_pp)
-    check("approve without request refused", c == 1 and "no pending request" in o, o)
-    for u in ("alice", "bobby"):
-        c, o = ping(["ca", "approve", u], sub_pp)
-        check(f"approve {u}", c == 0 and "Approved" in o, o)
-    c, o = ping(["ca", "list"])
-    check("ca list now only carol", o.split() == ["carol"], o)
-    c, o = ping(["ca", "renew", "carol"], sub_pp)
-    check("renew without certificates refused", c == 1 and "no certificates" in o, o)
-
-    # ---- login and the chat menu ----
-    c, o1 = ping(["login"], "alice", "wrong password here")
-    c2, o2 = ping(["login"], "nosuchuser", pw)
-    check("wrong password and unknown user: same message",
-          c == c2 == 1 and o1 == o2 and "error: wrong username or password" in o1, o1 + o2)
-    c, o = ping(["login"], "carol", pw)
-    check("pending user cannot log in", c == 1 and "waiting for the CA" in o, o)
-    c, o = ping(["login"], "alice", pw, "help", "fingerprints", "chats", "open alice", "open", "bogus",
-                "open carol", "hello carol", "/back",
-                "open nosuchuser", "hi", "/back",
-                "open bobby", "hello bobby", "héllo 🙂 ünïcode", "x" * 4097, "/refresh", "/back",
-                "chats", "logout")
-    errors = re.findall(r"error: [^\n]*", o)
-    check("alice session exits 0", c == 0, o)
-    check("fingerprints shows sign, kem and the pinned Root", "root (pinned)" in o and fp in o, o)
-    check("chats empty at first", "no conversations yet" in o, o)
-    check("open self refused", "no conversation with yourself" in o, o)
-    check("'open' without peer -> usage", "usage: open <peer>" in o, o)
-    check("unknown command handled", "unknown command 'bogus'" in o, o)
-    check("send to pending carol / unknown user explained",
-          any("carol has no certificate" in e for e in errors)
-          and any("nosuchuser has no certificate" in e for e in errors), o)
-    check("too-long message refused", any("4096" in e for e in errors), o)
-    check("two messages sent", o.count("(sent)") == 2, o)
-    check("after /refresh alice sees her messages", "alice: hello bobby" in o and "héllo 🙂 ünïcode" in o, o)
-    check("chats lists bobby", "alice> bobby" in o, o)
-
-    c, o = ping(["login"], "bobby", pw, "chats", "open alice", "hi alice!", "/back", "logout", trace=True)
-    check("bobby reads alice's messages", c == 0 and "alice: hello bobby" in o and "alice: héllo 🙂 ünïcode" in o, o)
-    check("--trace shows verify and decrypt", "[trace]" in o and "decapsulate" in o, o)
-    c, o = ping(["login"], "alice", pw, "open bobby", "/back", "logout")
-    check("alice sees bobby's reply, no warnings",
-          "bobby: hi alice!" in o and "REJECTED" not in o and "MISSING" not in o, o)
-
-    # ---- what is on disk ----
-    mail = sorted((home / "mail" / "alice__bobby").glob("*.json"))
-    check("3 envelopes on disk", len(mail) == 3, str(mail))
-    blob = b"".join(p.read_bytes() for p in home.rglob("*") if p.is_file())
-    check("no plaintext message on disk",
-          all(t.encode() not in blob for t in ("hello bobby", "ünïcode", "hi alice")))
-    check("no password or passphrase on disk", all(s.encode() not in blob for s in (pw, root_pp, sub_pp)))
-    loose = [str(p.relative_to(home)) for p in home.rglob("*.key.json") if p.stat().st_mode & 0o077]
-    check("key files are 0600", not loose, str(loose))
-
-    # ---- tampering, seen through the CLI (each change is undone afterwards) ----
-    def bobby_reads_alice():
-        return ping(["login"], "bobby", pw, "open alice", "/back", "logout")[1]
-
-    original = mail[0].read_bytes()
-    env = json.loads(original)
-    env["header"]["ts"] += 1
-    mail[0].write_text(json.dumps(env))
-    o = bobby_reads_alice()
-    check("tampered envelope -> REJECTED bad signature, others still shown",
-          "bad signature" in o and o.count("alice:") + o.count("bobby:") >= 2, o)
-    mail[0].write_bytes(original)
-
-    headers = {p: json.loads(p.read_text())["header"] for p in mail}
-    first = next(p for p, h in headers.items() if h["sender"] == "alice" and h["seq"] == 0)
-    original = first.read_bytes()
-    first.unlink()
-    o = bobby_reads_alice()
-    check("deleted message -> MISSING warning", "MISSING: 1 message(s) from alice before seq 1" in o, o)
-    first.write_bytes(original)
-
-    junk = home / "mail" / "alice__bobby" / "junk.json"
-    junk.write_bytes(os.urandom(300))
-    o = bobby_reads_alice()
-    check("junk file rejected, messages still shown", "REJECTED (junk.json)" in o and "alice: hello bobby" in o, o)
-    junk.unlink()
-
-    def login_with(path, change):
-        original = path.read_bytes()
-        data = json.loads(original)
-        change(data)
-        path.write_text(json.dumps(data))
-        try:
-            return ping(["login"], "alice", pw)
-        finally:
+@contextlib.contextmanager
+def altered(path: Path, content: bytes | None):
+    """Replace `path` with `content` (None deletes it) inside the block, then restore it."""
+    original = path.read_bytes() if path.exists() else None
+    if content is None:
+        path.unlink()
+    else:
+        path.write_bytes(content)
+    try:
+        yield
+    finally:
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
             path.write_bytes(original)
 
-    c, o = login_with(home / "users/alice/sign.key.json", lambda k: k.update(owner="bobby"))
-    check("tampered key file -> login refused as tampered", c == 1 and "modified or swapped" in o, o)
-    c, o = login_with(home / "users/alice/account.json", lambda a: a.pop("salt"))
-    check("account.json missing salt -> generic login error", c == 1 and "wrong username or password" in o, o)
 
-    new_pki(base / "rogue")
-    root_file = home / "pki/root.crt.pem"
-    original = root_file.read_bytes()
-    root_file.write_bytes((base / "rogue/pki/root.crt.pem").read_bytes())
-    c, o = ping(["login"], "alice", pw)
-    check("swapped Root file -> login refused (pin)", c == 1 and "pin" in o, o)
-    root_file.write_bytes(original)
+def edited(path: Path, change) -> bytes:
+    """The bytes of JSON file `path` after `change(data)`; the file itself is left alone."""
+    data = json.loads(path.read_text())
+    change(data)
+    return json.dumps(data).encode()
 
-    # ---- renewal ----
-    c, o = ping(["ca", "renew", "alice"], sub_pp)
-    check("renew alice", c == 0 and "Renewed" in o, o)
-    o = bobby_reads_alice()
-    check("history still readable after renewal", "alice: hello bobby" in o and "REJECTED" not in o, o)
 
-    # An attacker's own installation issues "bobby" certificates for the attacker's keys,
-    # which are then planted in the shared folder before the admin renews bobby.
-    attacker = base / "attacker"
-    new_pki(attacker)
-    ping(["signup"], "bobby", pw, pw, "y", at=attacker)
-    ping(["ca", "approve", "bobby"], sub_pp, at=attacker)
-    real = {p: (home / f"certs/bobby/{p}.crt.pem").read_bytes() for p in ("sign", "kem")}
-    for p in ("sign", "kem"):
-        (home / f"certs/bobby/{p}.crt.pem").write_bytes((attacker / f"certs/bobby/{p}.crt.pem").read_bytes())
-    c, o = ping(["ca", "renew", "bobby"], sub_pp)
-    check("renew refuses certificates this CA did not issue", c == 1 and "not issued by this CA" in o, o)
-    for p in ("sign", "kem"):
-        (home / f"certs/bobby/{p}.crt.pem").write_bytes(real[p])
+def contents(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
 
-    return results
+
+class Flows:
+    """One installation under `base`, its secrets, and the recorded results."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.home = base / "home"
+        self.conv = self.home / "mail" / "alice__bobby"
+        self.root_pp, self.sub_pp, self.pw = (secrets.token_urlsafe(16) for _ in range(3))
+        self.root_fp = ""
+        self.results: list[tuple[str, bool]] = []
+
+    def check(self, name: str, ok: bool, detail: str = "", *, required: bool = False) -> None:
+        self.results.append((name, ok))
+        print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"\n     -> {detail.strip()[-600:]}"))
+        if required and not ok:
+            raise Abort(name)
+
+    def step(self, name: str, args: list[str], lines=(), *, code: int = 0, says=(), never=(),
+             home: Path | None = None, trace: bool = False, required: bool = False) -> str:
+        """Run `python -m ping <args>`, answering its prompts with `lines`. Passes if the exit
+        code is `code`, the output contains every `says` and no `never`, and nothing crashed."""
+        cmd = [sys.executable, "-m", "ping", "--home", str(home or self.home),
+               *(["--trace"] if trace else []), *args]
+        # start_new_session: no controlling terminal, so getpass reads the scripted lines from stdin
+        p = subprocess.run(cmd, input="".join(f"{line}\n" for line in lines), capture_output=True,
+                           text=True, cwd=REPO, start_new_session=True, timeout=120)
+        ok = (p.returncode == code and "Traceback" not in p.stderr
+              and all(s in p.stdout for s in says) and not any(s in p.stdout for s in never))
+        self.check(name, ok, p.stdout + p.stderr, required=required)
+        return p.stdout
+
+    def init_pki(self, name: str, home: Path | None = None, **expect) -> str:
+        r, s = self.root_pp, self.sub_pp
+        return self.step(name, ["init-pki"], [r, r, s, s], home=home, **expect)
+
+    def login(self, user: str, *menu: str, password: str | None = None):
+        """step() arguments: log in as `user`, type the `menu` lines, log out."""
+        return ["login"], [user, password or self.pw, *menu, "logout"]
+
+    def reads(self, user: str, peer: str):
+        return self.login(user, f"open {peer}", "/back")
+
+
+# ---------- sections ----------
+
+def section_init_pki(f: Flows) -> None:
+    """init-pki"""
+    f.step("ca list before init-pki is refused", ["ca", "list"], code=1, says=["init-pki"])
+    r, s = f.root_pp, f.sub_pp
+    for what, lines, says in (
+        ("a mismatched repeat", [r, r + "x", s, s], "do not match"),
+        ("a short passphrase", ["short", "short", s, s], "at least 12"),
+        ("equal Root and Sub-CA passphrases", [r, r, r, r], "must differ"),
+    ):
+        f.step(f"init-pki refuses {what}", ["init-pki"], lines, code=1, says=[says])
+    f.check("a refused init-pki leaves no pki/", not (f.home / "pki").exists())
+
+    out = f.init_pki("init-pki creates the PKI", required=True)
+    f.root_fp = out.strip().splitlines()[-1].strip()
+    f.check("init-pki prints the Root fingerprint", bool(re.fullmatch(r"[0-9a-f]{64}", f.root_fp)),
+            out, required=True)
+    before = contents(f.home / "pki")
+    f.init_pki("init-pki refuses to run twice", code=1, says=["already exists"])
+    f.check("... and leaves the PKI files unchanged", contents(f.home / "pki") == before)
+    f.step("ca list starts empty", ["ca", "list"], says=["no pending requests"])
+
+
+def section_signup(f: Flows) -> None:
+    """sign-up"""
+    pw = f.pw
+    for what, lines, says in (
+        ("an invalid username", ["Bob"], "invalid username"),
+        ("a short password", ["alice", "short", "short"], "at least 12"),
+        ("mismatched passwords", ["alice", pw, pw + "x"], "do not match"),
+        ("an unconfirmed Root fingerprint", ["alice", pw, pw, "n"], "aborted"),
+    ):
+        f.step(f"signup refuses {what}", ["signup"], lines, code=1, says=[says])
+    f.check("a refused signup leaves no account behind", not (f.home / "users" / "alice").exists())
+    for user in (*APPROVED, PENDING):
+        f.step(f"signup {user}", ["signup"], [user, pw, pw, "y"],
+               says=[f.root_fp, f"ca approve {user}"], required=True)
+    f.step("signup refuses a taken name", ["signup"], ["alice", pw, pw, "y"], code=1, says=["already taken"])
+
+
+def section_ca(f: Flows) -> None:
+    """CA commands"""
+    s = f.sub_pp
+    f.step("ca list shows every pending sign-up", ["ca", "list"], says=[*APPROVED, PENDING])
+    for what, args, lines, says in (
+        ("approve with a wrong passphrase", ["approve", "alice"], ["wrong-passphrase"], "wrong sub-CA passphrase"),
+        ("approve ../x", ["approve", "../x"], [s], "invalid username"),
+        ("approve without a request", ["approve", "nobody"], [s], "no pending request"),
+        ("renew without certificates", ["renew", PENDING], [s], "no certificates"),
+    ):
+        f.step(f"ca refuses {what}", ["ca", *args], lines, code=1, says=[says])
+    f.check("a refused approval keeps the request and issues nothing",
+            (f.home / "requests/alice.json").exists() and not (f.home / "certs/alice").exists())
+    for user in APPROVED:
+        f.step(f"ca approve {user}", ["ca", "approve", user], [s], says=["Approved"], required=True)
+    f.step("ca list then shows only the pending user", ["ca", "list"], says=[PENDING], never=APPROVED)
+
+
+def section_chat(f: Flows) -> None:
+    """login and chat"""
+    wrong = f.step("login refuses a wrong password", *f.login("alice", password="wrong password!"),
+                   code=1, says=["wrong username or password"])
+    unknown = f.step("login refuses an unknown user", *f.login("nosuchuser"),
+                     code=1, says=["wrong username or password"])
+    f.check("... with exactly the same output", wrong == unknown, wrong + unknown)
+    f.step("login refuses a pending user", *f.login(PENDING), code=1, says=["waiting for the CA"])
+
+    out = f.step("alice's session", *f.login(
+        "alice", "help", "fingerprints", "chats", "open alice", "open", "bogus",
+        f"open {PENDING}", "hi", "/back", "open nosuchuser", "hi", "/back",
+        "open bobby", HELLO, UNICODE, "x" * 4097, "/refresh", "/back", "chats"), required=True)
+    for name, text in (
+        ("fingerprints shows the pinned Root", f.root_fp),
+        ("chats is empty at first", "no conversations yet"),
+        ("open refuses yourself", "no conversation with yourself"),
+        ("open without a peer shows usage", "usage: open <peer>"),
+        ("an unknown command is reported", "unknown command 'bogus'"),
+        ("sending to a pending user is explained", f"{PENDING} has no certificate"),
+        ("sending to an unknown user is explained", "nosuchuser has no certificate"),
+        ("a message over 4096 bytes is refused", "must be 1-4096 bytes"),
+        ("/refresh shows the sent messages", f"alice: {UNICODE}"),
+        ("chats then lists bobby", "alice> bobby"),
+    ):
+        f.check(name, text in out, out)
+    f.check("exactly two messages were sent", out.count("(sent)") == 2, out, required=True)
+
+    f.step("bobby reads alice's messages and replies, with --trace",
+           *f.login("bobby", "open alice", REPLY, "/back"), trace=True,
+           says=[f"alice: {HELLO}", f"alice: {UNICODE}", "[trace]", "decapsulate", "(sent)"], required=True)
+    f.step("alice sees the reply, with no warnings", *f.reads("alice", "bobby"),
+           says=[f"bobby: {REPLY}"], never=["REJECTED", "MISSING"])
+
+
+def section_disk(f: Flows) -> None:
+    """what is on disk"""
+    f.check("one envelope per message", len(list(f.conv.glob("*.json"))) == 3, required=True)
+    blob = b"".join(p.read_bytes() for p in f.home.rglob("*") if p.is_file())
+    f.check("no message text on disk", not any(t.encode() in blob for t in (HELLO, UNICODE, REPLY)))
+    f.check("no password or passphrase on disk",
+            not any(s.encode() in blob for s in (f.pw, f.root_pp, f.sub_pp)))
+    loose = [str(p.relative_to(f.home)) for p in f.home.rglob("*.key.json") if p.stat().st_mode & 0o077]
+    f.check("private key files are 0600", not loose, str(loose))
+
+
+def section_tampering(f: Flows) -> None:
+    """tampering, seen through the CLI (each change is undone afterwards)"""
+    rogue = f.base / "rogue"
+    f.init_pki("setup: an unrelated installation", home=rogue, required=True)
+    headers = {p: json.loads(p.read_text())["header"] for p in f.conv.glob("*.json")}
+    by_alice = {h["seq"]: p for p, h in headers.items() if h["sender"] == "alice"}
+    users = f.home / "users" / "alice"
+    bobby_reads, alice_logs_in = f.reads("bobby", "alice"), f.login("alice")
+
+    for name, path, content, (args, lines), code, says in (
+        ("a modified message is rejected, the others still shown", by_alice[1],
+         edited(by_alice[1], lambda e: e["header"].update(ts=e["header"]["ts"] + 1)),
+         bobby_reads, 0, ["bad signature", f"alice: {HELLO}", f"bobby: {REPLY}"]),
+        ("a deleted message is reported missing", by_alice[0], None,
+         bobby_reads, 0, ["MISSING: 1 message(s) from alice before seq 1"]),
+        ("a junk file is rejected, the messages still shown", f.conv / "junk.json", os.urandom(300),
+         bobby_reads, 0, ["REJECTED (junk.json)", f"alice: {HELLO}"]),
+        ("a modified key file stops login", users / "sign.key.json",
+         edited(users / "sign.key.json", lambda k: k.update(owner="bobby")),
+         alice_logs_in, 1, ["modified or swapped"]),
+        ("a malformed account.json gives the generic login error", users / "account.json",
+         edited(users / "account.json", lambda a: a.pop("salt")),
+         alice_logs_in, 1, ["wrong username or password"]),
+        ("a swapped Root certificate stops login (pin)", f.home / "pki/root.crt.pem",
+         (rogue / "pki/root.crt.pem").read_bytes(), alice_logs_in, 1, ["does not match pin"]),
+    ):
+        with altered(path, content):
+            f.step(name, args, lines, code=code, says=says)
+
+
+def section_renewal(f: Flows) -> None:
+    """renewal"""
+    f.step("ca renew alice", ["ca", "renew", "alice"], [f.sub_pp], says=["Renewed"])
+    f.step("the history is still readable after renewal", *f.reads("bobby", "alice"),
+           says=[f"alice: {HELLO}"], never=["REJECTED"])
+
+    # The attacker's own installation issues "bobby" certificates for the attacker's keys,
+    # which are planted in the shared folder before the admin renews bobby.
+    attacker = f.base / "attacker"
+    f.init_pki("setup: the attacker's own installation", home=attacker, required=True)
+    f.step("setup: the attacker signs up as bobby", ["signup"], ["bobby", f.pw, f.pw, "y"],
+           home=attacker, required=True)
+    f.step("setup: the attacker approves it", ["ca", "approve", "bobby"], [f.sub_pp],
+           home=attacker, required=True)
+    with contextlib.ExitStack() as stack:
+        for purpose in ("sign", "kem"):
+            cert = Path("certs", "bobby", f"{purpose}.crt.pem")
+            stack.enter_context(altered(f.home / cert, (attacker / cert).read_bytes()))
+        f.step("renew refuses certificates this CA did not issue", ["ca", "renew", "bobby"], [f.sub_pp],
+               code=1, says=["not issued by this CA"])
+
+
+SECTIONS = (section_init_pki, section_signup, section_ca, section_chat,
+            section_disk, section_tampering, section_renewal)
+
+
+# ---------- entry point ----------
+
+def run(base: Path) -> list[tuple[str, bool]]:
+    """Run every section in order against a fresh installation under `base`."""
+    f = Flows(base)
+    try:
+        for section in SECTIONS:
+            print(f"\n== {section.__doc__} ==")
+            section(f)
+    except Abort as e:
+        print(f"\nStopped: {e!s} failed, and the remaining checks depend on it.")
+    return f.results
 
 
 def main() -> int:
-    print("Running every flow through `python -m ping` (real Scrypt, about half a minute)...\n")
+    print("Running every flow through `python -m ping` (real Scrypt, about half a minute)...")
     base = Path(tempfile.mkdtemp(prefix="ping-flows-"))
     try:
         results = run(base)
