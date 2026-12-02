@@ -1,4 +1,4 @@
-"""Sign-up and login (plan B, Task 3).
+"""Sign-up and login.
 
     signup: claim the name -> derive keys from the password -> generate the user's
             ML-DSA-65 and ML-KEM-768 keys -> seal them -> pin the Root -> write the
