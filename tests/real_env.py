@@ -6,10 +6,9 @@ Passphrases are generated at random on each run: none is written in the code.
 import secrets
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
-from ping import accounts, ca, pki, util
+from ping import accounts, ca, pki
 
 
 class RealEnv:
@@ -42,10 +41,9 @@ class RealEnv:
 
     def rotate_sign_key(self, name):
         """The real Sub-CA certifies a *different* signing key for `name` (a key rotation)."""
-        sub_key, sub_cert = ca._open_ca_key(self.home, "sub", self.SUB_PASS)
+        sub_key, sub_cert = ca.open_ca_key(self.home, "sub", self.SUB_PASS)
         pub = mldsa.MLDSA65PrivateKey.generate().public_key()
         self.write_cert(name, "sign", pki.issue_user_cert(sub_key, sub_cert, name, pub, "sign"))
 
     def write_cert(self, name, purpose, cert):
-        util.atomic_write(self.home / "certs" / name / f"{purpose}.crt.pem",
-                          cert.public_bytes(ser.Encoding.PEM), 0o644)
+        pki.write_pem(pki.cert_dir(self.home, name) / f"{purpose}.crt.pem", cert)
