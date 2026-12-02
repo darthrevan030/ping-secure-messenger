@@ -3,7 +3,7 @@ from cryptography.hazmat.primitives.asymmetric import mlkem
 
 from ping import messaging, util
 from tests.messaging_helpers import (
-    assert_only_rejected, envelope_path, forge, msgs, resign, spki, tamper,
+    assert_only_rejected, envelope_path, forge, msgs, resign, tamper,
 )
 
 
@@ -85,7 +85,7 @@ class TestRejections:
     def test_rogue_kem_key_substituted_for_bobs(self, alice, bob):
         rogue_ek = mlkem.MLKEM768PrivateKey.generate().public_key()
         forge(alice, bob, {"bobby": "x", "alice": "x"}, eks={"bobby": rogue_ek},
-              header={"recipient_kem_fp": util.fingerprint(spki(rogue_ek))})
+              header={"recipient_kem_fp": util.fingerprint(util.spki(rogue_ek))})
         assert_only_rejected(messaging.open_conversation(bob, "alice"), "not encrypted for you")
 
     @pytest.mark.parametrize(
