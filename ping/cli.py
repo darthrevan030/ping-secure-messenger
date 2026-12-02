@@ -1,17 +1,22 @@
-"""Command-line interface (plan B, Task 4).
+"""Command-line interface (plan B, Task 4), one command per run or an interactive session.
 
+    uv run python -m ping [--home DIR] [--trace]            -> interactive session (ping> prompt)
     uv run python -m ping [--home DIR] [--trace] init-pki
     uv run python -m ping [--home DIR] [--trace] ca list | ca approve <u> | ca renew <u>
     uv run python -m ping [--home DIR] [--trace] signup
     uv run python -m ping [--home DIR] [--trace] login      -> menu: chats, open <peer>, fingerprints, logout
 
-Passwords and passphrases are only read through `getpass` (never echoed in clear,
-never taken from the command line). Every handled error prints one line, never a traceback.
+The interactive session takes the same commands, typed at the prompt. Passwords and
+passphrases are only read through `getpass` (never echoed in clear, never taken from the
+command line). Every handled error prints one line, never a traceback.
 """
 import argparse
+import contextlib
 import datetime as dt
 import getpass as _getpass
+import shlex
 import sys
+from pathlib import Path
 
 from ping import accounts, ca, messaging, pki, util
 
@@ -192,34 +197,55 @@ class _Parser(argparse.ArgumentParser):
         raise _ArgError(message)
 
 
+# Each command: its handler and one line of help (shared by --help and the session's `help`).
+COMMANDS = {
+    "init-pki": (_cmd_init_pki, "create the Root CA and the Sub-CA (admin)"),
+    "ca": (_cmd_ca, "ca list | ca approve <user> | ca renew <user> (admin)"),
+    "signup": (_cmd_signup, "create an account"),
+    "login": (_cmd_login, "log in and chat"),
+}
+TRACE_HELP = "print each cryptographic step"
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = _Parser(prog="ping", description="Ping: post-quantum secure messenger")
+    p = _Parser(prog="ping", description="Ping: post-quantum secure messenger. "
+                "Without a command it starts an interactive session.")
     p.add_argument("--home", default=DEFAULT_HOME, help=f"data directory (default {DEFAULT_HOME})")
-    p.add_argument("--trace", action="store_true", help="print each cryptographic step")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init-pki", help="create the Root CA and the Sub-CA (admin)")
-    cap = sub.add_parser("ca", help="CA administration (admin)")
-    casub = cap.add_subparsers(dest="ca_cmd", required=True)
+    p.add_argument("--trace", action="store_true", help=TRACE_HELP)
+    sub = p.add_subparsers(dest="cmd")           # no command: the interactive session
+    parsers = {name: sub.add_parser(name, help=help_) for name, (_, help_) in COMMANDS.items()}
+    casub = parsers["ca"].add_subparsers(dest="ca_cmd", required=True)
     casub.add_parser("list", help="pending requests")
     for name in ("approve", "renew"):
         casub.add_parser(name).add_argument("user")
-    sub.add_parser("signup", help="create an account")
-    sub.add_parser("login", help="log in and chat")
     return p
 
 
 def main(argv=None, *, getpass=read_secret, input_fn=input, out=print) -> int:
+    args, code = _parse(argv, out)
+    if args is None:
+        return code
+    if args.cmd is None:
+        return _session(args, getpass, input_fn, out)
+    return _run(args, getpass, input_fn, out)
+
+
+def _parse(argv, out, help_hint: str = "--help") -> tuple[argparse.Namespace | None, int]:
+    """(arguments, 0), or (None, exit code) once --help or a usage error has been printed."""
     try:
-        args = _parser().parse_args(argv)
+        return _parser().parse_args(argv), 0
     except _ArgError as e:
-        out(f"error: {e} (try --help)")
-        return 1
-    except SystemExit as e:                      # --help
-        return int(e.code or 0)
+        out(f"error: {e} (try {help_hint})")
+        return None, 1
+    except SystemExit as e:                      # --help printed the usage
+        return None, int(e.code or 0)
+
+
+def _run(args, getpass, input_fn, out) -> int:
+    """Run one command. A handled error prints one line and returns 1, never a traceback."""
     util.set_trace(args.trace)
-    commands = {"init-pki": _cmd_init_pki, "ca": _cmd_ca, "signup": _cmd_signup, "login": _cmd_login}
     try:
-        return commands[args.cmd](args, getpass, input_fn, out)
+        return COMMANDS[args.cmd][0](args, getpass, input_fn, out)
     except HANDLED as e:
         out(f"error: {e}")
         return 1
@@ -228,3 +254,58 @@ def main(argv=None, *, getpass=read_secret, input_fn=input, out=print) -> int:
         return 1
     finally:
         util.set_trace(False)
+
+
+# ---------- interactive session ----------
+
+def _session(args, getpass, input_fn, out) -> int:
+    """The same commands, typed at a `ping>` prompt against one data folder. `login` opens the
+    chat menu and `logout` comes back here. An error, or Ctrl+C inside a command, ends only
+    that command."""
+    with contextlib.suppress(ImportError):
+        import readline  # noqa: F401  arrow keys and history in input() (not available on Windows)
+    out(f"Ping, data folder {Path(args.home).resolve()}")
+    out("Type help for the commands, quit to leave.")
+    trace = args.trace
+    while True:
+        try:
+            line = input_fn("ping> ").strip()
+        except KeyboardInterrupt:                # Ctrl+C clears the line, as in Python's REPL
+            out("")
+            continue
+        except EOFError:                         # Ctrl+D, or Ctrl+Z then Enter on Windows
+            out("")
+            return 0
+        if line in ("quit", "exit"):
+            return 0
+        if line in ("help", "?"):
+            _session_help(out)
+        elif line in ("trace on", "trace off"):
+            trace = line == "trace on"
+            out(f"trace is {'on' if trace else 'off'}")
+        elif line:
+            _session_command(line, args.home, trace, getpass, input_fn, out)
+
+
+def _session_command(line: str, home, trace: bool, getpass, input_fn, out) -> None:
+    try:
+        words = shlex.split(line)
+    except ValueError as e:                      # e.g. an unclosed quote
+        out(f"error: {e}")
+        return
+    args, _ = _parse(words, out, help_hint="help")
+    if args is None:
+        return
+    if args.cmd is None:                         # only options were typed
+        out("error: type a command (help lists them)")
+        return
+    args.home, args.trace = home, trace          # the session's folder and trace setting
+    _run(args, getpass, input_fn, out)
+
+
+def _session_help(out) -> None:
+    for name, (_, help_) in COMMANDS.items():
+        out(f"  {name:13} {help_}")
+    out(f"  {'trace on|off':13} {TRACE_HELP}")
+    out(f"  {'help':13} this list")
+    out(f"  {'quit':13} leave the session")
