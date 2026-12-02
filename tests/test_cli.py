@@ -20,7 +20,10 @@ class Script:
     def input_fn(self, prompt=""):
         if not self.inputs:
             raise EOFError
-        return self.inputs.pop(0)
+        item = self.inputs.pop(0)
+        if isinstance(item, BaseException):     # e.g. KeyboardInterrupt() = Ctrl+C
+            raise item
+        return item
 
     def out(self, *parts):
         self.lines.append(" ".join(str(p) for p in parts))
@@ -178,3 +181,51 @@ def test_read_secret_uses_getpass_at_a_terminal(monkeypatch):
     monkeypatch.setattr(sys, "stdin", Terminal())
     monkeypatch.setattr(cli._getpass, "getpass", lambda prompt="": "hidden")
     assert cli.read_secret("Password: ") == "hidden"
+
+
+# ---------- the interactive session (no command given) ----------
+
+def test_repl_runs_the_whole_flow_in_one_session(tmp_home):
+    r, s, pw = (secrets.token_urlsafe(16) for _ in range(3))
+    code, out = run(tmp_home, [], [r, r, s, s, pw, pw, pw, pw, s, s, pw, pw], [
+        "init-pki",
+        "signup", "alice", "y", "signup", "bobby", "y",
+        "ca list", "ca approve alice", "ca approve bobby",
+        "login", "alice", "open bobby", "hi from the repl", "/back", "logout",
+        "login", "bobby", "open alice", "/back", "logout",
+        "quit", "this line is never read",
+    ])
+    assert code == 0, out.text
+    assert "Root fingerprint" in out.text and "alice\nbobby" in out.lines
+    assert "alice: hi from the repl" in out.text
+    assert out.text.count("Bye.") == 2                     # logout returns to the ping> prompt
+    assert "this line is never read" not in out.text and "error" not in out.text
+
+
+def test_repl_errors_do_not_end_the_session(tmp_home):
+    code, out = run(tmp_home, [], ["any-passphrase"], [
+        "bogus", 'signup "unclosed', "ca approve ../x", "--trace", "ca list",
+    ])                                                     # then EOF (Ctrl+D)
+    assert code == 0
+    errors = [line for line in out.lines if line.startswith("error:")]
+    assert len(errors) == 5, out.text                      # one line each, the session goes on
+    assert "invalid choice: 'bogus'" in errors[0] and "init-pki" in errors[-1]
+
+
+def test_repl_help_lists_every_command(tmp_home):
+    code, out = run(tmp_home, [], [], ["help", "quit"])
+    for word in (*cli.COMMANDS, "trace on|off", "quit"):
+        assert word in out.text
+
+
+def test_repl_trace_toggle(tmp_home, capsys):
+    r, s = secrets.token_urlsafe(16), secrets.token_urlsafe(16)
+    code, out = run(tmp_home, [], [r, r, s, s], ["trace on", "init-pki", "trace off", "quit"])
+    assert code == 0 and "trace is on" in out.text and "trace is off" in out.text
+    assert "[trace]" in capsys.readouterr().out
+    assert util._trace_on is False
+
+
+def test_repl_ctrl_c_at_the_prompt_keeps_the_session(tmp_home):
+    code, out = run(tmp_home, [], [], [KeyboardInterrupt(), "help", "quit"])
+    assert code == 0 and "init-pki" in out.text
