@@ -18,13 +18,14 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
+
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric import mlkem
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cryptography.hazmat.primitives import serialization as ser  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import mlkem  # noqa: E402
-
-from ping import accounts, messaging, pki, util  # noqa: E402
+from ping import accounts, keystore, messaging, pki, util  # noqa: E402
 from tests.messaging_helpers import forge  # noqa: E402  (hand-built envelopes, on purpose)
 from tests.real_env import RealEnv  # noqa: E402
 
@@ -77,7 +78,12 @@ def pem(cert) -> bytes:
 def attacks(env, s):
     home = env.home
     alice, bobby, carol, mallory = s["alice"], s["bobby"], s["carol"], s["mallory"]
-    certs = home / "certs"
+
+    def cert_dir(user):
+        return pki.cert_dir(home, user)
+
+    def key_file(user):
+        return keystore.user_dir(home, user) / "sign.key.json"
 
     def flip_header_byte():
         mid = messaging.send(alice, "bobby", "meet at 10")
@@ -107,35 +113,31 @@ def attacks(env, s):
         _, sub_key, sub = rogue_pki()
         fake_ek = mlkem.MLKEM768PrivateKey.generate().public_key()   # the attacker holds its private key
         fake = pki.issue_user_cert(sub_key, sub, "bobby", fake_ek, "kem")
-        with replaced(certs / "bobby" / "kem.crt.pem", pem(fake)):
+        with replaced(cert_dir("bobby") / "kem.crt.pem", pem(fake)):
             return refused(lambda: messaging.send(alice, "bobby", "secret"), pki.ChainError)
 
     def rogue_root_file():
         root, _, _ = rogue_pki()
-        with replaced(home / "pki" / "root.crt.pem", pem(root)):
+        with replaced(pki.pki_dir(home) / "root.crt.pem", pem(root)):
             return refused(lambda: messaging.send(alice, "bobby", "secret"), pki.ChainError)
 
     def read_after_expiry():
         mid = messaging.send(alice, "bobby", "old news")
-        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=pki.USER_DAYS + 30)
-        real_now = messaging._now
-        messaging._now = lambda: later
-        try:
+        later = util.now() + dt.timedelta(days=pki.USER_DAYS + 30)
+        with mock.patch.object(util, "now", lambda: later):
             return opened_as(bobby, "alice", f"{mid}.json")
-        finally:
-            messaging._now = real_now
 
     def kem_cert_as_signing_cert():
         mid = messaging.send(alice, "bobby", "signed by alice")
-        kem_pem = (certs / "alice" / "kem.crt.pem").read_bytes()
-        with replaced(certs / "alice" / "sign.crt.pem", kem_pem):
+        kem_pem = (cert_dir("alice") / "kem.crt.pem").read_bytes()
+        with replaced(cert_dir("alice") / "sign.crt.pem", kem_pem):
             return opened_as(bobby, "alice", f"{mid}.json")
 
     def wrong_password():
         return refused(lambda: accounts.login(home, "alice", "not-alices-password"), accounts.LoginError)
 
     def flip_byte_in_key_file():
-        path = home / "users" / "alice" / "sign.key.json"
+        path = key_file("alice")
         c = json.loads(path.read_text())
         ct = bytearray(util.b64d(c["ct"]))
         ct[len(ct) // 2] ^= 1
@@ -144,8 +146,8 @@ def attacks(env, s):
             return refused(lambda: accounts.login(home, "alice", env.PASSWORD), accounts.TamperedError)
 
     def bobbys_key_file_over_alices():
-        bobs = (home / "users" / "bobby" / "sign.key.json").read_bytes()
-        with replaced(home / "users" / "alice" / "sign.key.json", bobs):
+        bobs = key_file("bobby").read_bytes()
+        with replaced(key_file("alice"), bobs):
             return refused(lambda: accounts.login(home, "alice", env.PASSWORD), accounts.TamperedError)
 
     return [
@@ -178,7 +180,7 @@ def run(home=None) -> list[tuple[str, bool, str]]:
             except Exception as e:  # noqa: BLE001  an attack that crashes the app is not a rejection
                 rejected, reason = False, f"crashed: {type(e).__name__}: {e}"
             results.append((name, rejected, reason))
-            shutil.rmtree(Path(home) / "mail", ignore_errors=True)   # fresh conversations each time
+            shutil.rmtree(messaging.mail_dir(home), ignore_errors=True)   # fresh conversations each time
         return results
     finally:
         if tmp:
