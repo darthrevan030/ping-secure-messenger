@@ -1,0 +1,22 @@
+# Runs the test suite and both demo scripts on Linux, macOS and Windows on every push,
+# so a platform-specific break shows up before the defense, not during it.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false          # one OS failing should not hide the others' results
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6   # uv installs the Python version in .python-version
+      - run: uv sync
+      - run: uv run pytest -q
+      - run: uv run python scripts/tamper_demo.py
+      - run: uv run python scripts/flow_check.py
