@@ -21,13 +21,13 @@ MIN_PASSPHRASE = auth.MIN_PASSWORD_LEN  # 12
 _REQUEST_FIELDS = {"v", "user", "csr", "ek", "bind"}
 
 
-class CAError(Exception):
+class CAError(Exception): # CA's error when an operation is rejected
     """The CA refused an operation (bad request, wrong passphrase, ...). The message says why."""
 
 
 # ---------- CA private keys: sealed with a key derived from a passphrase ----------
 
-def _seal_ca_key(path: Path, private_key, passphrase: str, role: str) -> None:
+def _seal_ca_key(path: Path, private_key, passphrase: str, role: str) -> None: # Encrypts a CA's private key with AES-256-GCM using a key from its password with Scrypt
     kdf = keystore.kdf_params(auth.new_salt())                 # Scrypt parameters + random salt
     kek = keystore.kek_from_passphrase(passphrase, kdf)        # passphrase -> AES-256 key
     container = keystore.seal(keystore.pkcs8(private_key), kek, owner="ca", role=role,
@@ -35,7 +35,7 @@ def _seal_ca_key(path: Path, private_key, passphrase: str, role: str) -> None:
     util.create_exclusive(path, json.dumps(container, indent=2).encode())   # never overwrite, mode 0600
 
 
-def open_ca_key(home, role: str, passphrase: str):
+def open_ca_key(home, role: str, passphrase: str): # Opens a CA's key with its password. A wrong password or a tampered file gives CAError; it also checks that the key matches its certificate.
     """Open root.key.json or sub.key.json. CAError on a wrong passphrase or a tampered file."""
     label = "Root" if role == "root" else "sub-CA"
     try:
@@ -58,7 +58,8 @@ def open_ca_key(home, role: str, passphrase: str):
 
 # ---------- init-pki ----------
 
-def init_pki(home, root_pass: str, sub_pass: str, now=None) -> str:
+def init_pki(home, root_pass: str, sub_pass: str, now=None) -> str: # Creates Root and Sub-CA, requires passphrases (12+ characters and must be different ones) Rejects overwriting an existing PKI
+    # returns the Root fingerprint, which users pin at sign-up.
     """Create the Root CA and the Sub-CA. Returns the Root fingerprint, which
     every user confirms and pins at sign-up. The Root key signs the Sub-CA certificate
     and is then only kept sealed on disk."""
@@ -83,7 +84,7 @@ def init_pki(home, root_pass: str, sub_pass: str, now=None) -> str:
 
 # ---------- requests ----------
 
-def build_request(user: str, sign_key, kem_public_key) -> dict:
+def build_request(user: str, sign_key, kem_public_key) -> dict: # Builds the request that sign-up writes their ML-KEM public key the signature that ties both keys
     """The request file sign-up writes: CSR (signed with the ML-DSA key) + KEM key + binding."""
     util.valid_username(user)
     csr = (x509.CertificateSigningRequestBuilder()
@@ -96,7 +97,7 @@ def build_request(user: str, sign_key, kem_public_key) -> dict:
             "ek": util.b64e(ek_der), "bind": util.b64e(bind)}
 
 
-def list_pending(home) -> list[str]:
+def list_pending(home) -> list[str]: # Gives a list of the remaining requests names, ignoring useless files (non-valid ones).
     """Names of requests waiting for approval (name check only; approve validates the rest)."""
     d = _requests_dir(home)
     names = []
@@ -108,15 +109,15 @@ def list_pending(home) -> list[str]:
     return names
 
 
-def _requests_dir(home) -> Path:
+def _requests_dir(home) -> Path: # Gives the folder where  pending requests are saved
     return Path(home) / "requests"
 
 
-def request_path(home, user: str) -> Path:
+def request_path(home, user: str) -> Path: # Gives the address of the new request file 
     return _requests_dir(home) / f"{util.valid_username(user)}.json"
 
 
-def _read_request(home, user: str) -> dict:
+def _read_request(home, user: str) -> dict: # Reads a request of maximum 64KB and asks for the specific format (else CAError)
     path = request_path(home, user)
     if not path.exists():
         raise CAError(f"no pending request for {user!r}")
@@ -134,7 +135,7 @@ def _read_request(home, user: str) -> dict:
     return req
 
 
-def _check_request(req: dict, user: str):
+def _check_request(req: dict, user: str): # Checks the request: Valid CSR signature, key in ML-DSA-65, user's CN, KEM key to be ML-KEM-768 and bind to be built with same key as CSR 
     """Return (sign_pub, kem_pub) if the request is acceptable, CAError otherwise."""
     # 1. The CSR is self-signed with the user's ML-DSA-65 key and names the user.
     try:
@@ -168,12 +169,12 @@ def _check_request(req: dict, user: str):
 
 # ---------- approve and renew ----------
 
-def _require_pki(home) -> None:
+def _require_pki(home) -> None: # if Sub-CA key does not exist -> CAError("No PKI here yet") (init-pki not executed yet)
     if not (pki.pki_dir(home) / "sub.key.json").exists():
         raise CAError("no PKI here yet: run init-pki first")
 
 
-def check_approvable(home, user: str) -> dict:
+def check_approvable(home, user: str) -> dict: # Check everything before asking for the password: Existing PKI, a well-formed pending request, and no certificates yet for that name
     """Everything approve() can check without the Sub-CA key: the PKI exists, a well-formed
     request is pending and the name has no certificates yet. The CLI calls it before asking for
     the passphrase. Returns the request."""
@@ -184,7 +185,8 @@ def check_approvable(home, user: str) -> dict:
     return req
 
 
-def approve(home, user: str, sub_pass: str, now=None) -> None:
+def approve(home, user: str, sub_pass: str, now=None) -> None: # Checks request, opens Sub-CA and issues 2 certificates that are written at the same time: first in a temp-folder that
+    # then gets renamed so a user never ends up with only one of the two certificates
     """Check the pending request and issue the user's sign and KEM certificates."""
     req = check_approvable(home, user)
     final = pki.cert_dir(home, user)
@@ -208,7 +210,7 @@ def approve(home, user: str, sub_pass: str, now=None) -> None:
     request_path(home, user).unlink()
 
 
-def check_renewable(home, user: str) -> dict:
+def check_renewable(home, user: str) -> dict: # Checks for the PKI to exist and that the user already has certificates before asking for the password
     """What renew() can check without the Sub-CA key: the PKI exists and the user has
     certificates. The CLI calls it before asking for the passphrase. Returns them by purpose."""
     util.valid_username(user)
@@ -219,7 +221,7 @@ def check_renewable(home, user: str) -> dict:
         raise CAError(f"{user!r} has no certificates to renew") from None
 
 
-def renew(home, user: str, sub_pass: str, now=None) -> None:
+def renew(home, user: str, sub_pass: str, now=None) -> None: # Issues new certificates for the same user keys with a new validity period (e.g. when they expire))
     """Issue fresh certificates for the user's existing keys (e.g. after they expired)."""
     old = check_renewable(home, user)
     sub_key, sub_cert = open_ca_key(home, "sub", sub_pass)
@@ -236,3 +238,6 @@ def renew(home, user: str, sub_pass: str, now=None) -> None:
     for purpose in pki.PURPOSES:                    # same keys, new validity window
         cert = pki.issue_user_cert(sub_key, sub_cert, user, old[purpose].public_key(), purpose, now)
         pki.write_pem(pki.cert_dir(home, user) / f"{purpose}.crt.pem", cert)
+git add ping/pki.py ping/ca.py
+git commit -m "docs: comment pki.py and ca.py"
+git push -u origin docs/diego-comments

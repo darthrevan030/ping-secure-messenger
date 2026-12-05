@@ -117,7 +117,7 @@ def _build_cert(*, subject: str, issuer: str, public_key, signer, days: int, now
         .add_extension(x509.BasicConstraints(ca=ca, path_length=path_length), critical=True) # 6. BasicConstraints: Checks if the certificate is CA and route length to check its position in hierarchy
         .add_extension(key_usage, critical=True) # 7. KeyUsage
     )
-    if san_user is not None:
+    if san_user is not None: # Only for user certificates, adds a second name in Ping format: verify_chain looks for the coincidence with CN.
         builder = builder.add_extension(
             x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"ping:user:{san_user}")]),
             critical=False)
@@ -125,11 +125,12 @@ def _build_cert(*, subject: str, issuer: str, public_key, signer, days: int, now
     return builder.sign(signer, None)
 
 
-def _trace_cert(what: str, cert: x509.Certificate) -> None:
+def _trace_cert(what: str, cert: x509.Certificate) -> None: # Prints a line that states which certificate has been created and its size
     util.trace(f"{what} -> cert {len(cert.public_bytes(serialization.Encoding.DER))} B")
 
 
-def create_root(now=None):
+def create_root(now=None): # Creates ROOT with ML-DSA-87 strongest level, because it is the longest-lived key and everything depends on it
+     # It is CA with path_length=1, hence it can only have 1 CA under it
     """New Root CA: ML-DSA-87 key and self-signed certificate (CA, path length 1)."""
     key = mldsa.MLDSA87PrivateKey.generate()
     cert = _build_cert(subject=ROOT_NAME, issuer=ROOT_NAME, public_key=key.public_key(),
@@ -139,7 +140,7 @@ def create_root(now=None):
     return key, cert
 
 
-def create_sub(root_key, root_cert, now=None):
+def create_sub(root_key, root_cert, now=None): # Creates Sub-CA with ML-DSA-65 signed by the root. CA with path_length = 0 so that it can only sign users and if it is stolen, Root can replace it
     """New Sub-CA: ML-DSA-65 key, certificate signed by the Root (CA, path length 0)."""
     key = mldsa.MLDSA65PrivateKey.generate()
     cert = _build_cert(subject=SUB_NAME, issuer=common_name(root_cert.subject), public_key=key.public_key(),
@@ -149,7 +150,8 @@ def create_sub(root_key, root_cert, now=None):
     return key, cert
 
 
-def issue_user_cert(sub_key, sub_cert, user: str, public_key, purpose: str, now=None):
+def issue_user_cert(sub_key, sub_cert, user: str, public_key, purpose: str, now=None): # Sub-CA issues a user certificate; checks if key is the correct type (ML-DSA-65 to sign; ML-KEM-768 to encapsulate)
+    # and sets every field itself, ignoring anything the user asked for in the CSR(Certificate signing request).
     """The CA builds the user certificate itself: it ignores anything the user asked
     for and sets subject, SAN, KeyUsage and BasicConstraints."""
     util.valid_username(user)
@@ -172,14 +174,14 @@ def issue_user_cert(sub_key, sub_cert, user: str, public_key, purpose: str, now=
 
 # ---------- verification, run on every use of a public key ----------
 
-def _ext(cert, cls, label):
+def _ext(cert, cls, label): # Gives a certificate extension, if missing 'ChainError' (A certificate needs its extensions to be trusted)
     try:
         return cert.extensions.get_extension_for_class(cls).value
     except x509.ExtensionNotFound:
         raise ChainError(f"{label} certificate has no {cls.__name__}") from None
 
 
-def _check_signed_by(cert, issuer_cert, label: str) -> None:
+def _check_signed_by(cert, issuer_cert, label: str) -> None: # Checks if the certificate has been signed by the issuer, else 'ChainError("bad issuer")'
     try:
         # Checks issuer name == issuer's subject AND the signature with the issuer's key.
         cert.verify_directly_issued_by(issuer_cert)
@@ -187,14 +189,14 @@ def _check_signed_by(cert, issuer_cert, label: str) -> None:
         raise ChainError(f"bad issuer: {label} certificate is not signed by its issuer") from e
 
 
-def _check_validity(cert, at, label: str) -> None:
+def _check_validity(cert, at, label: str) -> None: # Checks the date to see if the certificate is expired (in between not_valid_before and not_valid_after)
     if at < cert.not_valid_before_utc:
         raise ChainError(f"certificate not yet valid ({label})")
     if at > cert.not_valid_after_utc:
         raise ChainError(f"certificate expired ({label})")
 
 
-def verify_chain(home, cert: x509.Certificate, purpose: str, user: str,
+def verify_chain(home, cert: x509.Certificate, purpose: str, user: str, # Run every time a public key is used: valid certificate, right purpose, right user, chained to the pinned Root
                  pinned_root_fp: str, at=None) -> None:
     """Check that `cert` is a valid `purpose` ("sign" or "kem") certificate for
     `user`, chained to the pinned Root. Returns None, raises ChainError."""

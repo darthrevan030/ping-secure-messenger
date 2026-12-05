@@ -15,31 +15,33 @@ from cryptography.exceptions import InvalidTag
 
 from ping import auth, ca, keystore, pki, util
 
-MAX_ACCOUNT_FILE = 4096
+MAX_ACCOUNT_FILE = 4096 #  Max. file size 4KB when reading account.json (So that a huge file does not force the program to crash) 
 # Used for unknown users so that a failed login always costs one Scrypt derivation:
 # timing must not reveal whether the username exists.
 _DUMMY_SALT = b"ping/no-such-user"
 
 
-class LoginError(Exception):
+class LoginError(Exception): # Wrong username or password: same message for both, so it never reveals whether the user exists
     """Wrong username or password (deliberately the same message for both)."""
 
 
-class PendingApproval(Exception):
+class PendingApproval(Exception): # Account exists, but CA has not issued certificates yet
     """The account exists, but the CA has not issued its certificates yet."""
 
 
-class TamperedError(Exception):
+class TamperedError(Exception): # An encrypted file (keys or Root pin) fails AES-GCM authentication: it was changed or swapped
     """A sealed file (keys or trust pin) failed authentication: it was changed or swapped."""
 
 
-class CertificateProblem(Exception):
+class CertificateProblem(Exception): # Your own certificates do not verify (expired, another Root, or not certifying your keys)
     """The user's own certificates do not verify (expired, wrong Root, not their keys...)."""
 
 
 # ---------- sign-up ----------
 
-def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], bool]) -> None:
+def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], bool]) -> None: # Creates an account: checks name, derives K_auth and K_file from password
+    # Generates ML-DSA and ML-KEM keys and stores them encrypted, pins Root (If fingerprint has been confirmed) and swrites the request for the CA last.
+    # If something fails, deletes everything it created, so the name is free again.  
     """Create the account and the certification request. Raises ValueError (bad input,
     name taken, no PKI) or RuntimeError (sign-up aborted at the fingerprint prompt)."""
     home = Path(home)
@@ -86,7 +88,7 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
         raise
 
 
-def check_signup(home, username: str) -> str:
+def check_signup(home, username: str) -> str: # What can be checked before asking for the password: valid username, PKI already existing and name to be valid to use (not taken yet)
     """What sign-up can check before the password is typed: a valid name, an existing PKI and
     a free name. The CLI calls it right after asking for the username. Returns the name."""
     home = Path(home)
@@ -98,14 +100,15 @@ def check_signup(home, username: str) -> str:
     return user
 
 
-def _name_taken(home: Path, user: str) -> bool:
+def _name_taken(home: Path, user: str) -> bool: # Check if the name is already being used (its user folder exists), or there is a pending request or certificate for this name
     return any(p.exists() for p in (keystore.user_dir(home, user), ca.request_path(home, user),
                                     pki.cert_dir(home, user)))
 
 
 # ---------- login ----------
 
-def login(home, username: str, password: str) -> keystore.Session:
+def login(home, username: str, password: str) -> keystore.Session: # Checks the password, opens encrypted files, verifies certificates against pinned Root 
+    # and returns Session that will be used by the messenger app 
     home = Path(home)
     try:
         user = util.valid_username(username)
@@ -156,7 +159,7 @@ def login(home, username: str, password: str) -> keystore.Session:
     return keystore.Session(home=home, user=user, keys=keys, pinned_root_fp=root_fp, k_file=k_file)
 
 
-def _read_account(home: Path, user: str):
+def _read_account(home: Path, user: str): # Reads account.json with a maximum size and checks the format: returns salt and verifier 
     path = keystore.user_dir(home, user) / "account.json"
     if not path.exists():
         return None
@@ -167,7 +170,7 @@ def _read_account(home: Path, user: str):
     return {"salt": util.b64d(acc["salt"]), "verifier": util.b64d(acc["verifier"])}
 
 
-def fingerprints(session: keystore.Session) -> dict:
+def fingerprints(session: keystore.Session) -> dict: # Returns public key fingerprints and pinned Root for fingerprints command (no secrets: only public values) 
     """For the CLI's `fingerprints` command: public values only."""
     return {"sign": util.fingerprint(session.keys.sign_pub_der),
             "kem": util.fingerprint(session.keys.kem_pub_der),
