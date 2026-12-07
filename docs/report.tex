@@ -289,18 +289,18 @@ Logged in as alice. Commands: chats, open <peer>, fingerprints, logout
 \end{lstlisting}
 
 % =========================================================================
-\section{Key management}
+\section{Key Management}
 \label{sec:keys}
 
-Every key has one purpose, and every private key is stored encrypted. No real password, passphrase or key is written in the code or in the repository: passwords are typed at a hidden prompt, and the tests generate random ones for their users on each run. Table~\ref{tab:keys} lists all the keys.
+Each key has a single purpose, and every private key is stored in encrypted form. No real password, passphrase or key is present in the source code or the repository: passwords are entered at a hidden prompt, and the tests generate random passwords for their users on each execution. Table~\ref{tab:keys} lists all the keys in the system.
 
 \begin{table*}[!t]
   \centering\footnotesize
-  \caption{Keys, Where They Are Stored and How They Are Protected}
+  \caption{Keys, Storage and Protection}
   \label{tab:keys}
   \begin{tabularx}{\textwidth}{@{}>{\hsize=.7\hsize}L l >{\hsize=1.1\hsize}L >{\hsize=1.15\hsize}L >{\hsize=1.2\hsize}L >{\hsize=.85\hsize}L@{}}
     \toprule
-    \textbf{Key} & \textbf{Algorithm} & \textbf{Purpose} & \textbf{Stored in} & \textbf{Protected by} & \textbf{Lifetime} \\
+    \textbf{Key} & \textbf{Algorithm} & \textbf{Purpose} & \textbf{Location} & \textbf{Protection} & \textbf{Lifetime} \\
     \midrule
     Root CA & ML-DSA-87 & Signs the Sub-CA certificate, once & \code{pki/root.key.json} & AES-256-GCM under Scrypt(Root passphrase) & 10 years \\
     \addlinespace
@@ -308,27 +308,25 @@ Every key has one purpose, and every private key is stored encrypted. No real pa
     \addlinespace
     User signing & ML-DSA-65 & CSR, KEM binding, messages & \code{users/<u>/sign.key.json} & AES-256-GCM under \code{K_file} & certificate: 1 year \\
     \addlinespace
-    User KEM & ML-KEM-768 & Decrypts the user's own message copies & \code{users/<u>/kem.key.json} & AES-256-GCM under \code{K_file} & certificate: 1 year \\
+    User KEM & ML-KEM-768 & Decrypts the message copies of the user & \code{users/<u>/kem.key.json} & AES-256-GCM under \code{K_file} & certificate: 1 year \\
     \addlinespace
-    Root pin, sequence counters & data & Trust anchor, message numbering & \code{users/<u>/trust.json}, \code{seq/} & AES-256-GCM under \code{K_file} &  \\
+    Root pin, sequence counters & data & Trust anchor, message numbering & \code{users/<u>/trust.json}, \code{seq/} & AES-256-GCM under \code{K_file} & account lifetime \\
     \addlinespace
-    \code{K_auth}, \code{K_file} & 32 bytes & Check the password, open the user's files & memory only &  & one login \\
+    \code{K_auth}, \code{K_file} & 32 bytes & Verify the password and open the files of the user & memory only & never stored & one login \\
     \addlinespace
-    Per-message key & 32 bytes & Encrypts one copy of one message & memory only &  & one message \\
+    Per-message key & 32 bytes & Encrypts one copy of one message & memory only & never stored & one message \\
     \bottomrule
   \end{tabularx}
 \end{table*}
 
-The main decisions:
+The principal design decisions are the following:
 
 \begin{itemize}
-  \item \textbf{One key per purpose.} Each user has two key pairs: ML-DSA-65 to sign and ML-KEM-768 to receive. ML-KEM cannot sign anyway, and the certificates' KeyUsage makes sure a key is never used for the other job.
-  \item \textbf{The CA keys are separate.} The Root and the Sub-CA have different passphrases (\code{init-pki} refuses equal ones). The Root key signs the Sub-CA certificate once and is never opened again. Only the admin commands open the Sub-CA key; no user session ever holds a CA key. Both keys are stored encrypted in \code{pki/}, so they are in the shared folder. In a real deployment the admin should move \code{root.key.json} to offline storage after \code{init-pki}; Ping keeps working without it.
-  \item \textbf{Private keys are stored as PKCS\#8} (54 bytes for ML-DSA, 86 bytes for ML-KEM: only the seed) inside an AES-256-GCM container. Public keys only travel inside X.509 certificates, except in the sign-up request.
-  \item \textbf{Safe file writing.} Key files are created with mode 0600. CA keys, requests and messages never overwrite an existing file, and sign-up refuses a username that already has a folder. Other files are written to a temporary file and then renamed, so a crash never leaves a half-written file.
+  \item \textbf{One key per purpose.} Each user holds two key pairs: ML-DSA-65 for signing and ML-KEM-768 for receiving messages. ML-KEM does not support signatures, and the KeyUsage extension of the certificates ensures that neither key is accepted for the other purpose.
+  \item \textbf{Separation of the CA keys.} The Root and the Sub-CA are protected by different passphrases, and \code{init-pki} rejects identical ones. The Root key signs the Sub-CA certificate once and is not opened again. Only the administrative commands open the Sub-CA key, and no user session ever holds a CA key. Both keys are stored in encrypted form in \code{pki/} and therefore reside in the shared folder. In a production deployment, \code{root.key.json} should be moved to offline storage after \code{init-pki}; the remaining commands do not require it.
+  \item \textbf{Private key format.} Private keys are encoded in PKCS\#8, which stores only the seed (54 bytes for ML-DSA and 86 bytes for ML-KEM), and are placed inside an AES-256-GCM container. The standard encrypted PEM format was not adopted because it relies on AES-CBC, which is not authenticated, and a modified file could therefore remain undetected. Public keys are distributed only within X.509 certificates, except in the sign-up request.
+  \item \textbf{Safe file writing.} Key files are created with mode 0600. CA keys, requests and messages never overwrite an existing file, and sign-up rejects any username for which a folder already exists. The remaining files are written to a temporary file that is subsequently renamed, so that an interruption never leaves a partially written file.
 \end{itemize}
-
-We did not use the standard encrypted PEM format for private keys because it uses AES-CBC, which is not authenticated: a changed file could go unnoticed. Our container is explained in the next section.
 
 % =========================================================================
 \section{Authenticated encryption}
