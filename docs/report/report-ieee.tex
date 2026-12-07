@@ -503,9 +503,60 @@ The principal design decisions are the following:
 \begin{itemize}
   \item \textbf{One key per purpose.} Each user holds two key pairs: ML-DSA-65 for signing and ML-KEM-768 for receiving messages. ML-KEM does not support signatures, and the KeyUsage extension of the certificates ensures that neither key is accepted for the other purpose.
   \item \textbf{Separation of the CA keys.} The Root and the Sub-CA are protected by different passphrases, and \code{init-pki} rejects identical ones. The Root key signs the Sub-CA certificate once and is not opened again. Only the administrative commands open the Sub-CA key, and no user session ever holds a CA key. Both keys are stored in encrypted form in \code{pki/} and therefore reside in the shared folder. In a production deployment, \code{root.key.json} should be moved to offline storage after \code{init-pki}; the remaining commands do not require it.
+\end{itemize}
+
+\subsection{Generation}
+\label{sec:keygen}
+
+The keys of a user are generated in the user's own process during sign-up, and those of the CAs during \code{init-pki} (Listing~\ref{lst:keygen}). The CA never receives the private key of a user, only the public keys contained in the request.
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[language=Python, caption={Generation of the key pairs}, label={lst:keygen}]
+# keystore.py: user keys
+def generate_user_keys() -> UserKeys:
+    return _keys_from(mldsa.MLDSA65PrivateKey.generate(),
+                      mlkem.MLKEM768PrivateKey.generate())
+
+# pki.py: create_root, create_sub
+key = mldsa.MLDSA87PrivateKey.generate()
+key = mldsa.MLDSA65PrivateKey.generate()
+\end{lstlisting}
+
+Symmetric keys are never stored. They are derived when they are needed, from a password with Scrypt and HKDF or from an ML-KEM shared secret with HKDF, and exist only in memory. Only the public values required to derive them again are stored: the salts, the Scrypt parameters of the CA keys and the KEM ciphertexts.
+
+\subsection{Storage}
+\label{sec:storage}
+
+Listing~\ref{lst:serialize} shows how a private key is stored and loaded. The loaded key is accepted only if its type and its fingerprint are the expected ones.
+
+\Needspace{16\baselineskip}
+\begin{lstlisting}[language=Python, caption={Storing and loading private keys (\texttt{ping/keystore.py})}, label={lst:serialize}]
+# write_user_keys
+container = seal(
+    pkcs8(priv), k_file, owner=user, role=role,
+    pub_fp=util.fingerprint(pub_der), kdf="user-login",
+)
+
+# load_user_keys
+container, der = _read_container(d / name, user, role, k_file)
+priv = ser.load_der_private_key(der, None)
+if not isinstance(priv, cls):
+    raise ValueError(f"{name}: wrong key type")
+if util.fingerprint(util.spki(priv.public_key())) \
+        != container["pub_fp"]:
+    raise ValueError(f"{name}: pub_fp mismatch")
+\end{lstlisting}
+
+\begin{itemize}
   \item \textbf{Private key format.} Private keys are encoded in PKCS\#8, which stores only the seed (54 bytes for ML-DSA and 86 bytes for ML-KEM), and are placed inside an AES-256-GCM container. The standard encrypted PEM format was not adopted because it relies on AES-CBC, which is not authenticated, and a modified file could therefore remain undetected. Public keys are distributed only within X.509 certificates, except in the sign-up request.
   \item \textbf{Safe file writing.} Key files are created with mode 0600. CA keys, requests and messages never overwrite an existing file, and sign-up rejects any username for which a folder already exists. The remaining files are written to a temporary file that is subsequently renamed, so that an interruption never leaves a partially written file.
 \end{itemize}
+
+\subsection{Rotation}
+\label{sec:rotation}
+
+Message keys change with every message and with every reader. The keys derived from a password remain constant while the password does, and neither a password change nor the replacement of a user's key pair is supported in the current version. Certificates are renewed for the same keys (Section~\ref{sec:renewal}).
+
 
 % =========================================================================
 \section{Authenticated Encryption}
