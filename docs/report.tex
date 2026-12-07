@@ -227,12 +227,12 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
 \textit{Domain separation.} Messages and the KEM binding are signed with the same key. Each therefore uses a distinct value of the ML-DSA \emph{context} parameter, so that a signature produced for one purpose is rejected for any other (Section~\ref{sec:domain}). Similarly, each derived key is assigned its own HKDF label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}).
 
 % =========================================================================
-\section{User authentication}
+\section{User Authentication}
 \label{sec:auth}
 
-A user logs in with a username and a password of at least 12 characters. The password is never stored: we only store a salt and a \emph{verifier}. The only way to get the password from them is to guess it, and each guess costs one Scrypt.
+Users authenticate with a username and a password of at least 12 characters. The password is never stored; only a salt and a \emph{verifier} are retained. The password can be obtained from these values only by guessing, and each attempt requires one evaluation of Scrypt.
 
-The password goes through Scrypt with a random 16-byte salt, and the result is split with HKDF into two independent keys (\code{ping/auth.py}):
+The password is processed with Scrypt and a random 16-byte salt, and the result is divided by HKDF into two independent keys, as shown in Listing~\ref{lst:auth}.
 
 \Needspace{14\baselineskip}
 \begin{lstlisting}[language=Python, caption={Password hashing and the login verifier (\texttt{ping/auth.py})}, label={lst:auth}]
@@ -253,24 +253,25 @@ def check_verifier(k_auth: bytes, verifier: bytes) -> bool:
     return hmac.compare_digest(make_verifier(k_auth), verifier)
 \end{lstlisting}
 
-The file \code{users/alice/account.json} only holds this:
+The file \code{users/alice/account.json} contains only the format version, the username, the salt and the verifier (Fig.~\ref{fig:account}).
 
-\Needspace{5\baselineskip}
-\begin{lstlisting}[caption={Contents of \texttt{users/alice/account.json}}, label={lst:account}]
-{"v": 1, "user": "alice", "salt": "Rf5XDxq4Cun_XNjM4mVnXw",
- "verifier": "H_2YGIrD9V-M3szpYBdLxuMH5mmVbF4WIs_ikmu6R_g"}
-\end{lstlisting}
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{08_account-json}
+  \caption{Contents of \texttt{users/alice/account.json}.}
+  \label{fig:account}
+\end{figure}
 
-Why we did it this way:
+This design is justified by the following considerations:
 
 \begin{itemize}
-  \item \textbf{Scrypt} is memory-hard: each guess needs 128 MiB ($128 \cdot r \cdot n$ bytes), so an attacker with a copy of \code{account.json} cannot try millions of passwords per second on a GPU. The salt makes precomputed tables useless.
-  \item \textbf{Two keys from one password.} \code{K_auth} only proves the password and \code{K_file} only opens the user's encrypted files, and neither can be computed from the other. If an attacker replaces the verifier with one for their own password, they pass the password check but get a different \code{K_file}, so the key files still do not open. It also lets us tell a wrong password (the verifier fails) from a tampered file (the verifier passes but decryption fails).
-  \item \textbf{Constant-time comparison} (\code{hmac.compare_digest}), so the time of the check does not leak how many bytes were right.
-  \item \textbf{Same error, same cost.} A wrong password and an unknown username both print \code{error: wrong username or password}. For an unknown user we still run one Scrypt with a dummy salt, so login does not reveal which usernames exist. In this version the folder names show them anyway, but it would matter with a server.
+  \item \textbf{Memory hardness.} Each Scrypt evaluation requires 128 MiB of memory ($128 \cdot r \cdot n$ bytes). An attacker holding a copy of \code{account.json} therefore cannot test millions of passwords per second on a GPU. The salt renders precomputed tables ineffective.
+  \item \textbf{Key separation.} \code{K_auth} serves only to verify the password and \code{K_file} only to open the encrypted files of the user, and neither can be computed from the other. If an attacker replaces the verifier with one derived from a different password, the password check succeeds but yields a different \code{K_file}, and the key files still cannot be opened. This separation also distinguishes an incorrect password, for which the verifier fails, from a tampered file, for which the verifier succeeds but decryption fails.
+  \item \textbf{Constant-time comparison.} The use of \code{hmac.compare_digest} prevents the duration of the comparison from revealing how many bytes are correct.
+  \item \textbf{Uniform errors and cost.} An incorrect password and an unknown username produce the same message, \code{error: wrong username or password}. For an unknown user, one Scrypt evaluation is still performed with a dummy salt, so that the login procedure does not reveal which usernames exist. In the current version the folder names already disclose them, but this property would be relevant in a client--server deployment.
 \end{itemize}
 
-After the password, login also opens the sealed key files and checks the user's own certificates against their pinned Root (Section~\ref{sec:pki}). This is the login with \code{--trace}:
+Once the password has been verified, the login procedure opens the sealed key files and verifies the user's own certificates against the pinned Root (Section~\ref{sec:pki}). Listing~\ref{lst:login} shows the corresponding trace.
 
 \Needspace{11\baselineskip}
 \begin{lstlisting}[caption={Login with \texttt{-{}-trace}}, label={lst:login}]
