@@ -329,30 +329,24 @@ The principal design decisions are the following:
 \end{itemize}
 
 % =========================================================================
-\section{Authenticated encryption}
+\section{Authenticated Encryption}
 \label{sec:aead}
 
-We use AES-256-GCM in two places: for the secret files (private keys, the Root pin, the counters) and for every message. In both, the data that must not change but does not need to be secret goes as \emph{associated data} (AAD): it is not encrypted, but any change to it breaks the GCM tag.
+AES-256-GCM is applied both to secret files (private keys, the Root pin and the sequence counters) and to every message. In both cases, data that must remain unmodified but need not be confidential is supplied as \emph{associated data} (AAD). Associated data is not encrypted, but any modification to it invalidates the GCM tag.
 
-\subsection{Sealed files}
+\subsection{Sealed Files}
 \label{sec:sealed}
 
-Every private key, Root pin and counter is stored in a container like this one (\code{users/alice/sign.key.json}):
+Every private key, Root pin and sequence counter is stored in a container such as the one shown in Fig.~\ref{fig:container}.
 
-\Needspace{9\baselineskip}
-\begin{lstlisting}[caption={A sealed file: \texttt{users/alice/sign.key.json}}, label={lst:container}]
-{
- "v": 1, "alg": "AES-256-GCM", "kdf": "user-login",
- "owner": "alice", "role": "user-sign",
- "pub_fp":
-  "e2c58a3e97751c6b28ae2edc2622aa22be8064bcda4054fc415f56842d8d51ee",
- "nonce": "Q7k47XSgr1Be4cqg",
- "ct":
-  "1PbnkBwq6AsEoODkipqwvKe-U2J5kjwvbzqP6MhisAZREndRBlJBiolmStHLrL_h9ZLDSYL1-..."
-}
-\end{lstlisting}
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{09_sign-key-json}
+  \caption{A sealed container: \texttt{users/alice/sign.key.json}. The ciphertext is abbreviated.}
+  \label{fig:container}
+\end{figure}
 
-\code{ct} is the PKCS\#8 private key encrypted with AES-256-GCM under \code{K_file} (or, for the CA keys, under a key derived from the passphrase). Every other field is the AAD (\code{ping/keystore.py}):
+The field \code{ct} contains the PKCS\#8 private key encrypted with AES-256-GCM under \code{K_file} or, in the case of the CA keys, under a key derived from the passphrase. All remaining fields constitute the associated data (Listing~\ref{lst:seal}).
 
 \Needspace{9\baselineskip}
 \begin{lstlisting}[language=Python, caption={Sealing a file (\texttt{ping/keystore.py})}, label={lst:seal}]
@@ -367,12 +361,12 @@ def seal(payload: bytes, kek: bytes, *, owner: str,
     return container
 \end{lstlisting}
 
-Because the metadata is in the AAD, changing the owner, the role or the KDF parameters breaks the tag. Copying one user's whole file over another's fails for a different reason: the copied metadata is still consistent, but the file was encrypted under the other user's \code{K_file}, so it does not open with this one. After decrypting, we also check that the owner and the role are the expected ones, which stops a user's own files from being swapped with each other, and that the key's public half matches \code{pub_fp} and the user's certificate. The nonce is 12 random bytes, new for every encryption.
+Since the metadata forms part of the associated data, any modification to the owner, the role or the KDF parameters invalidates the tag. Replacing the key file of one user with that of another fails for a different reason: the copied metadata remains consistent, but the file was encrypted under the \code{K_file} of the other user and cannot be opened with the current one. After decryption, the owner and the role are compared with the expected values, which prevents the files of a single user from being interchanged. The public half of the key is also compared with \code{pub_fp} and with the user's certificate. The nonce consists of 12 random bytes generated for each encryption.
 
-\subsection{Messages (KEM-DEM)}
+\subsection{Message Encryption (KEM-DEM)}
 \label{sec:messages}
 
-A message is encrypted separately for each reader (the recipient, and the sender so they can read their own history). For each reader R we encapsulate a fresh secret to R's ML-KEM-768 key, derive an AES key from it with HKDF, and encrypt with AES-256-GCM (\code{ping/messaging.py}, \code{send}):
+Each message is encrypted separately for each reader, namely the recipient and the sender, who retains access to the conversation history. For each reader $R$, a fresh secret is encapsulated to the ML-KEM-768 key of $R$, an AES key is derived from it with HKDF, and the message is encrypted with AES-256-GCM (Listing~\ref{lst:send}).
 
 \Needspace{8\baselineskip}
 \begin{lstlisting}[language=Python, caption={Encrypting one copy per reader (\texttt{ping/messaging.py})}, label={lst:send}]
@@ -385,17 +379,17 @@ for reader, ek in ((peer, peer_ek),
     ctext = AESGCM(key).encrypt(nonce, pt_salt + plaintext, aad)
 \end{lstlisting}
 
-The details that matter:
+The following aspects are relevant to the security of this construction:
 
 \begin{itemize}
-  \item \textbf{Before encrypting, we verify the recipient's KEM certificate} with \code{verify_chain} (Section~\ref{sec:pki}). Otherwise an attacker could replace it with their own key.
-  \item \textbf{The key derivation is bound to the context:} HKDF takes the label \code{ping/v1/dem}, the KEM ciphertext, the hash of the recipient's public key and the hash of the header. A key is useful for one message and one reader only.
-  \item \textbf{The header goes in the AAD}, together with the reader's name. Changing the header, or moving a copy to another reader, makes decryption fail.
-  \item \textbf{ML-KEM does not report a changed ciphertext.} Decapsulating it returns a different secret instead of an error (\emph{implicit rejection}). The AES key is then wrong, and it is the GCM tag that detects the change.
-  \item \textbf{Both copies hold the same text.} The signed header carries a commitment $\mathrm{SHA256}(\texttt{\textquotedbl ping/v1/pt\textquotedbl} \parallel \mathit{salt} \parallel \mathit{text})$, and each reader checks it after decrypting. So the sender cannot send one text to Bob and keep another in their own copy.
+  \item \textbf{Certificate verification.} The KEM certificate of the recipient is verified with \code{verify_chain} before encryption (Section~\ref{sec:pki}). Otherwise, an attacker could substitute a key under their own control.
+  \item \textbf{Context binding.} The HKDF input includes the label \code{ping/v1/dem}, the KEM ciphertext, the hash of the recipient's public key and the hash of the header. Each derived key is therefore valid for a single message and a single reader.
+  \item \textbf{Header authentication.} The header and the name of the reader are included in the associated data. Modifying the header, or transferring a copy to a different reader, causes decryption to fail.
+  \item \textbf{Implicit rejection.} ML-KEM does not report a modified ciphertext: decapsulation returns a different secret instead of an error. The resulting AES key is then incorrect, and the modification is detected by the GCM tag.
+  \item \textbf{Plaintext commitment.} The signed header contains the commitment $\mathrm{SHA256}(\texttt{\textquotedbl ping/v1/pt\textquotedbl} \parallel \mathit{salt} \parallel \mathit{text})$, which each reader verifies after decryption. A sender therefore cannot deliver one text to the recipient and retain a different one in their own copy.
 \end{itemize}
 
-Fig.~\ref{fig:send} shows what sending one message looks like with \code{--trace}.
+Fig.~\ref{fig:send} shows the trace produced when a message is sent.
 
 \begin{figure*}[!t]
   \centering
