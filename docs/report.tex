@@ -234,11 +234,11 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
 
 \textit{Motivation for post-quantum cryptography.} Shor's algorithm would break RSA and elliptic curve schemes such as ECDH and Ed25519. In a messenger, key establishment is the most urgent component to protect, since messages recorded today could be decrypted once a sufficiently powerful quantum computer becomes available (\emph{harvest now, decrypt later}). Post-quantum signatures were also adopted, both for consistency and because CA keys remain in use for years. Symmetric algorithms only require longer keys, which justifies the use of AES-256 instead of AES-128.
 
-\textit{Size and performance.} The principal cost of post-quantum algorithms is size. An ML-DSA-65 public key occupies 1,952 bytes and a signature 3,309 bytes, compared with 32 and 64 bytes for Ed25519. An ML-KEM-768 public key occupies 1,184 bytes and a ciphertext 1,088 bytes, compared with 32 bytes each for X25519. Table~\ref{tab:speed} shows the execution times measured with \code{scripts/pqc_lab.py} on three processors. The selection covers three vendors and two instruction set architectures: x86-64 (Intel and AMD) and ARM64 (Apple). ML-KEM-768 is comparable to X25519: in all cases encapsulation is faster and key generation is slower. Decapsulation takes approximately twice as long as the X25519 exchange under Windows, but slightly less under Linux and macOS. Since the same Intel processor exhibits both results, this difference is attributable to the software platform rather than to the processor. Compared with Ed25519, ML-DSA-65 takes approximately 23 to 33 times as long to sign and 1.4 to 2.1 times as long to verify. Every operation nevertheless completes in less than one millisecond.
+\textit{Size and performance.} The principal cost of post-quantum algorithms is size. An ML-DSA-65 public key occupies 1,952 bytes and a signature 3,309 bytes, compared with 32 and 64 bytes for Ed25519. An ML-KEM-768 public key occupies 1,184 bytes and a ciphertext 1,088 bytes, compared with 32 bytes each for X25519. Table~\ref{tab:speed} shows the execution times measured with \code{scripts/pqc_lab.py} on three processors. The selection covers three vendors and two instruction set architectures: x86-64 (Intel and AMD) and ARM64 (Apple). ML-KEM-768 is comparable to X25519: in all cases encapsulation is faster and key generation is slower. Decapsulation takes approximately twice as long as the X25519 exchange under Windows, but slightly less under Linux and macOS. Since the same Intel processor exhibits both results, this difference is attributable to the software platform rather than to the processor. Compared with Ed25519, ML-DSA-65 takes approximately 23 to 29 times as long to sign and 1.4 to 2.0 times as long to verify. Every operation nevertheless completes in less than one millisecond.
 
 \begin{table}[H]
   \centering\footnotesize
-  \caption{Execution Times in Milliseconds (Mean of 200 Runs)}
+  \caption{Execution Times in Milliseconds (Mean of Three Executions of 200 Runs Each)}
   \label{tab:speed}
   \setlength{\tabcolsep}{2.6pt}
   \begin{tabular}{@{}llcccc@{}}
@@ -247,26 +247,26 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
     \cmidrule(lr){3-4} \cmidrule(lr){5-5} \cmidrule(l){6-6}
     \textbf{Algorithm} & \textbf{Operation} & Windows & Linux$^\dagger$ & Windows & macOS \\
     \midrule
-    Ed25519    & Key generation & 0.026 & 0.024 & 0.028 & 0.013 \\
-               & Signature      & 0.031 & 0.025 & 0.027 & 0.013 \\
-               & Verification   & 0.075 & 0.087 & 0.075 & 0.033 \\
+    Ed25519    & Key generation & 0.028 & 0.024 & 0.028 & 0.015 \\
+               & Signature      & 0.025 & 0.025 & 0.027 & 0.015 \\
+               & Verification   & 0.073 & 0.087 & 0.078 & 0.036 \\
     \addlinespace[3pt]
-    ML-DSA-65  & Key generation & 0.133 & 0.126 & 0.156 & 0.081 \\
-               & Signature      & 0.699 & 0.617 & 0.881 & 0.412 \\
-               & Verification   & 0.119 & 0.118 & 0.137 & 0.068 \\
+    ML-DSA-65  & Key generation & 0.132 & 0.126 & 0.146 & 0.080 \\
+               & Signature      & 0.648 & 0.617 & 0.791 & 0.355 \\
+               & Verification   & 0.119 & 0.118 & 0.154 & 0.065 \\
     \midrule
-    X25519     & Key generation & 0.025 & 0.023 & 0.026 & 0.013 \\
-               & Encapsulation* & 0.055 & 0.049 & 0.054 & 0.044 \\
-               & Decapsulation* & 0.025 & 0.024 & 0.025 & 0.015 \\
+    X25519     & Key generation & 0.024 & 0.023 & 0.028 & 0.012 \\
+               & Encapsulation* & 0.048 & 0.049 & 0.053 & 0.027 \\
+               & Decapsulation* & 0.024 & 0.024 & 0.028 & 0.014 \\
     \addlinespace[3pt]
-    ML-KEM-768 & Key generation & 0.113 & 0.065 & 0.131 & 0.038 \\
-               & Encapsulation  & 0.030 & 0.015 & 0.034 & 0.009 \\
-               & Decapsulation  & 0.049 & 0.023 & 0.051 & 0.013 \\
+    ML-KEM-768 & Key generation & 0.113 & 0.065 & 0.142 & 0.035 \\
+               & Encapsulation  & 0.029 & 0.015 & 0.036 & 0.008 \\
+               & Decapsulation  & 0.044 & 0.023 & 0.060 & 0.013 \\
     \bottomrule
   \end{tabular}
 
   \vspace{3pt}
-  \parbox{\columnwidth}{\footnotesize *\,Equivalent operations. Encapsulation: generation of an ephemeral key followed by the key exchange. Decapsulation: key exchange alone. $^\dagger$\,Ubuntu 26.04 under WSL, mean of three executions. Windows refers to Windows 11.}
+  \parbox{\columnwidth}{\footnotesize *\,Equivalent operations. Encapsulation: generation of an ephemeral key followed by the key exchange. Decapsulation: key exchange alone. $^\dagger$\,Ubuntu 26.04 under WSL. Windows refers to Windows 11.}
 \end{table}
 
 \begin{table*}[!t]
