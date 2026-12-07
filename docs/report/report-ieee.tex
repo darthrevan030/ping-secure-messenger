@@ -8,7 +8,7 @@
 \usepackage{xcolor}
 \usepackage{listings}
 \usepackage{tikz}
-\usetikzlibrary{positioning,arrows.meta}
+\usetikzlibrary{positioning,arrows.meta,fit}
 \usepackage{float}                % [H]: figure exactly where it is mentioned
 \usepackage{needspace}            % keeps short listings in one column
 \usepackage{cite}
@@ -18,7 +18,7 @@
 \usepackage[all]{hypcap}         % links go to the top of a figure, not to its caption
 \hypersetup{pdftitle={Ping: A Post-Quantum Secure Messenger}, pdfauthor={Diego Dorta, Samarth Bhatia}}
 
-% The screenshots are in docs/screenshots/, next to this file.
+% The screenshots are in the folder screenshots/, next to this file.
 \graphicspath{{screenshots/}}
 
 % Narrower typewriter font than IEEEtran's Courier, so code fits in a column.
@@ -47,7 +47,7 @@
   keywordstyle=\color{blue!55!black}\bfseries,
   commentstyle=\color{green!35!black}\itshape,
   stringstyle=\color{red!50!black},
-  literate={✔}{{\checkmark}}1,
+  literate={✔}{{\checkmark}}1 {⚠}{{\warnsign}}1,
 }
 
 % Let pages hold more floats, so wide figures stay near their text.
@@ -69,10 +69,10 @@
 \title{Ping: A Post-Quantum Secure Messenger}
 
 \author{
-\IEEEauthorblockN{Diego Dorta, Samarth Bhatia}
+\IEEEauthorblockN{Samarth Bhatia, Diego Dorta}
 \IEEEauthorblockA{\textit{Bachelor in Computing and Mathematics} \\
 \textit{Universidad Carlos III de Madrid (UC3M)}, Madrid, Spain \\
-\{100600122, 100616912\}@alumnos.uc3m.es}
+\url{https://github.com/darthrevan030/ping-secure-messenger}}
 }
 
 \maketitle
@@ -81,7 +81,7 @@
 \raggedbottom                  % no stretched gaps around figures
 
 \begin{abstract}
-This report presents Ping, a command-line messenger in which several users share a single data folder on one machine. Every message is encrypted and signed, and every public key is certified by a dedicated certificate authority. All asymmetric cryptography is post-quantum: messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, private keys are sealed with AES-256-GCM under a key derived from the user's password with Scrypt, and certificates are verified through a two-level public key infrastructure anchored in a pinned Root. We define the adversary model, justify the selection of algorithms, describe how the cryptographic mechanisms are integrated, and evaluate the implementation through automated tests and simulated attacks. The limitations of the design are also discussed.
+This report presents Ping, a command-line messenger in which several users share a single data folder on one machine. Every message is encrypted and signed, and every public key is certified by a dedicated certificate authority. All asymmetric cryptography is post-quantum: messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, private keys are sealed with AES-256-GCM under a key derived from the user's password with Scrypt, and certificates are verified through a two-level public key infrastructure anchored in a pinned Root. We define the adversary model, describe the software architecture, justify the selection of algorithms, explain how the cryptographic mechanisms are integrated, and evaluate the implementation through automated tests and simulated attacks. The limitations of the design are also discussed.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -96,6 +96,36 @@ Cryptography, Post-Quantum Cryptography, ML-KEM, ML-DSA, Authenticated Encryptio
 
 Ping is a command-line messenger in which several users share a single data folder on one machine. Every message is encrypted and signed, and every public key is certified by a dedicated certificate authority (CA). All asymmetric cryptography is based on the NIST post-quantum standards ML-DSA~\cite{fips204} and ML-KEM~\cite{fips203}.
 
+\begin{figure*}[!t]
+  \centering
+  \begin{tikzpicture}[
+      person/.style={draw, rounded corners=8pt, font=\small\bfseries, minimum height=8mm, minimum width=19mm, align=center},
+      store/.style={draw, fill=gray!8, align=center, font=\footnotesize, minimum width=56mm, minimum height=9.5mm},
+      flow/.style={-{Stealth}, semithick},
+      lab/.style={font=\scriptsize, fill=white, inner sep=1.5pt}]
+    \node[store] (pki)   {\texttt{pki/}: CA certificates, sealed CA keys};
+    \node[store, below=4mm of pki] (req) {\texttt{requests/}: sign-up requests};
+    \node[store, below=4mm of req] (certs) {\texttt{certs/}: user certificates};
+    \node[store, below=4mm of certs] (users) {\texttt{users/}: salt and verifier, sealed keys,\\Root pin and counters};
+    \node[store, below=4mm of users] (mail) {\texttt{mail/}: encrypted, signed messages};
+    \node[draw, dashed, rounded corners, inner sep=3mm, fit=(pki)(mail), label={[font=\small\bfseries]above:Shared data folder}] (box) {};
+    \node[person, left=32mm of req] (admin) {CA admin};
+    \node[person, left=32mm of users] (alice) {Alice};
+    \node[person, right=32mm of users] (bobby) {Bobby};
+    \draw[flow] (admin) -- node[lab]{1. init-pki} (pki.west);
+    \draw[flow] (req.west) -- node[lab]{3. approve} (admin.east);
+    \draw[flow] (admin) -- node[lab, pos=.3]{3. issue} (certs.west);
+    \draw[flow] (alice.north east) -- node[lab, pos=.22]{2. signup} ([yshift=-3mm]req.west);
+    \draw[flow, {Stealth}-{Stealth}] (alice) -- node[lab]{2, 4. login} (users.west);
+    \draw[flow] (alice.south east) -- node[lab]{5. send} (mail.west);
+    \draw[flow] (mail.east) -- node[lab]{6. read} (bobby.south west);
+    \draw[flow, {Stealth}-{Stealth}] (bobby) -- node[lab]{2, 4. login} (users.east);
+    \draw[flow] (certs.east) -- node[lab]{verify chain} (bobby.north west);
+  \end{tikzpicture}
+  \caption{Main data flows, numbered in the order in which the commands are executed. Bobby signs up and is approved in the same way as Alice, and Alice also verifies the certificate chain before sending.}
+  \label{fig:flows}
+\end{figure*}
+
 The system defines two roles:
 
 \begin{itemize}
@@ -103,7 +133,7 @@ The system defines two roles:
   \item \textbf{User:} signs up, waits for approval, logs in and exchanges messages.
 \end{itemize}
 
-The system has neither a server nor a network component. Every command reads from and writes to the shared folder (\code{--home}, by default \code{./ping_data}), whose layout is shown in Listing~\ref{lst:folder}. Any party with access to this folder is therefore considered a potential attacker. Private keys and the state of each user are encrypted; certificates, requests and messages are signed; and all of them are verified before use.
+The system has neither a server nor a network component. Every command reads from and writes to the shared folder (\code{--home}, by default \code{./ping_data}), whose layout is shown in Listing~\ref{lst:folder}. Fig.~\ref{fig:flows} shows the resulting data flows. The sender writes a message file and the recipient reads it later, so the two users need not be connected at the same time. Any party with access to this folder is therefore considered a potential attacker. Private keys and the state of each user are encrypted; certificates, requests and messages are signed; and all of them are verified before use.
 
 \Needspace{8\baselineskip}
 \begin{lstlisting}[caption={Layout of the shared data folder}, label={lst:folder}]
@@ -133,35 +163,6 @@ ping_data/
     \bottomrule
   \end{tabularx}
 \end{table}
-
-\begin{table*}[!t]
-  \centering\footnotesize
-  \caption{Functions Used from the Cryptography Library}
-  \label{tab:library}
-  \begin{tabularx}{\textwidth}{@{}>{\hsize=.55\hsize}L >{\hsize=1.56\hsize}L >{\hsize=.55\hsize}L >{\hsize=1.34\hsize}L@{}}
-    \toprule
-    \textbf{Requirement} & \textbf{Function} & \textbf{Module} & \textbf{Rationale} \\
-    \midrule
-    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). A \textbf{context} string is supplied for messages and the KEM binding, so that a signature produced for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
-    \addlinespace
-    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It provides a fresh 32-byte shared secret for each copy of a message, from which an AES key is derived. \\
-    \addlinespace
-    Authenticated encryption & \code{AESGCM(key).encrypt(nonce, data, aad)}, \code{.decrypt(...)} & \code{keystore.py}, \code{messaging.py} & AES-GCM provides encryption and authentication in a single operation and supports associated data (AAD). \code{Fernet} was not selected because it does not support AAD and relies internally on AES-CBC and HMAC. \\
-    \addlinespace
-    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{keystore.py} & Scrypt is computationally expensive and requires 128 MiB of memory per attempt, which makes password guessing on GPUs costly. PBKDF2 imposes a cost in time only, not in memory. \\
-    \addlinespace
-    Key derivation & \code{HKDF(hashes.SHA256(), length=32, salt=None, info=label)} & \code{auth.py}, \code{messaging.py} & HKDF derives independent keys from a secret, each with its own label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}), so that no key serves two purposes. \\
-    \addlinespace
-    Certificates & \code{x509.CertificateBuilder()}, \code{x509.CertificateSigningRequestBuilder()}, \code{builder.sign(key, None)} & \code{pki.py}, \code{ca.py} & Standard X.509 v3 certificates and CSRs are generated. The hash algorithm is \code{None} because ML-DSA hashes the data internally. \\
-    \addlinespace
-    Certificate verification & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & These functions verify each signature and the issuer name. The remaining conditions (pin, validity, flags, key types and names) are verified in \code{verify_chain}. \\
-    \addlinespace
-    Key storage & \code{private_bytes(DER, PKCS8, NoEncryption())}, \code{public_bytes(DER, SubjectPublicKeyInfo)}, \code{load_der_private_key()} & \code{keystore.py}, \code{util.py} & The private key is exported unencrypted only to be placed immediately in an AES-GCM container (Section~\ref{sec:sealed}). The encrypted PEM format of the library was not selected because it is not authenticated. \\
-    \addlinespace
-    Error handling & \code{InvalidSignature}, \code{InvalidTag} & all modules & These exceptions are converted into an explicit reason, such as \code{bad signature} or \code{decryption failed}, instead of terminating the program. \\
-    \bottomrule
-  \end{tabularx}
-\end{table*}
 
 Table~\ref{tab:commands} lists the available commands. The \code{--trace} option, placed before a command, prints every cryptographic step together with its algorithm and sizes, without revealing any key or password. Executing \code{python -m ping} without a command opens an interactive session that accepts the same commands. Fig.~\ref{fig:read} shows a session with tracing enabled.
 
