@@ -333,12 +333,12 @@ We did not use the standard encrypted PEM format for private keys because it use
 \section{Authenticated encryption}
 \label{sec:aead}
 
-We use AES-256-GCM in two places: for every file we store (private keys, the Root pin, the counters) and for every message. In both, the data that must not change but does not need to be secret goes as \emph{associated data} (AAD): it is not encrypted, but any change to it breaks the GCM tag.
+We use AES-256-GCM in two places: for the secret files (private keys, the Root pin, the counters) and for every message. In both, the data that must not change but does not need to be secret goes as \emph{associated data} (AAD): it is not encrypted, but any change to it breaks the GCM tag.
 
 \subsection{Sealed files}
 \label{sec:sealed}
 
-Every private key and every per-user file is a container like this one (\code{users/alice/sign.key.json}):
+Every private key, Root pin and counter is stored in a container like this one (\code{users/alice/sign.key.json}):
 
 \Needspace{9\baselineskip}
 \begin{lstlisting}[caption={A sealed file: \texttt{users/alice/sign.key.json}}, label={lst:container}]
@@ -368,7 +368,7 @@ def seal(payload: bytes, kek: bytes, *, owner: str,
     return container
 \end{lstlisting}
 
-Because the metadata is in the AAD, changing the owner, the role or the KDF parameters breaks the tag, and so does copying one user's key file over another's (the owner is different). After decrypting, we also check that the key's public half matches \code{pub_fp} and the user's certificate. The nonce is 12 random bytes, new for every encryption.
+Because the metadata is in the AAD, changing the owner, the role or the KDF parameters breaks the tag. Copying one user's whole file over another's fails for a different reason: the copied metadata is still consistent, but the file was encrypted under the other user's \code{K_file}, so it does not open with this one. After decrypting, we also check that the owner and the role are the expected ones, which stops a user's own files from being swapped with each other, and that the key's public half matches \code{pub_fp} and the user's certificate. The nonce is 12 random bytes, new for every encryption.
 
 \subsection{Messages (KEM-DEM)}
 \label{sec:messages}
@@ -392,6 +392,7 @@ The details that matter:
   \item \textbf{Before encrypting, we verify the recipient's KEM certificate} with \code{verify_chain} (Section~\ref{sec:pki}). Otherwise an attacker could replace it with their own key.
   \item \textbf{The key derivation is bound to the context:} HKDF takes the label \code{ping/v1/dem}, the KEM ciphertext, the hash of the recipient's public key and the hash of the header. A key is useful for one message and one reader only.
   \item \textbf{The header goes in the AAD}, together with the reader's name. Changing the header, or moving a copy to another reader, makes decryption fail.
+  \item \textbf{ML-KEM does not report a changed ciphertext.} Decapsulating it returns a different secret instead of an error (\emph{implicit rejection}). The AES key is then wrong, and it is the GCM tag that detects the change.
   \item \textbf{Both copies hold the same text.} The signed header carries a commitment $\mathrm{SHA256}(\texttt{\textquotedbl ping/v1/pt\textquotedbl} \parallel \mathit{salt} \parallel \mathit{text})$, and each reader checks it after decrypting. So the sender cannot send one text to Bob and keep another in their own copy.
 \end{itemize}
 
