@@ -1,0 +1,683 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{textcomp}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{needspace}            % keeps short listings in one column
+\usepackage{cite}
+\usepackage[hyphens,obeyspaces,spaces]{url}
+
+% The screenshots are in docs/screenshots/, next to this file.
+\graphicspath{{screenshots/}}
+
+% Narrower typewriter font than IEEEtran's Courier, so code fits in a column.
+\renewcommand{\ttdefault}{lmtt}
+
+% Inline code: _ and other symbols need no escaping, and long names can break.
+\DeclareUrlCommand\code{\urlstyle{tt}}
+
+% Table columns that share the width, left-aligned.
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% Warning sign printed by Ping next to rejected or missing messages.
+\newcommand{\warnsign}{\tikz[baseline=-0.1ex]{%
+  \draw[line join=round, line width=.5pt] (0,0) -- (1.6ex,0) -- (.8ex,1.45ex) -- cycle;
+  \node[inner sep=0pt, font=\tiny\bfseries] at (.8ex,.5ex) {!};}}
+
+\lstset{
+  basicstyle=\ttfamily\fontsize{6.6}{8}\selectfont,
+  backgroundcolor=\color[gray]{0.965},
+  frame=lines, rulecolor=\color[gray]{0.7}, framesep=3pt,
+  columns=fullflexible, keepspaces=true, upquote=true,
+  showstringspaces=false,
+  breaklines=true, breakindent=1.5em,
+  captionpos=b, abovecaptionskip=4pt,
+  aboveskip=8pt, belowskip=6pt,
+  keywordstyle=\color{blue!55!black}\bfseries,
+  commentstyle=\color{green!35!black}\itshape,
+  stringstyle=\color{red!50!black},
+  literate={✔}{{\checkmark}}1,
+}
+
+% Let pages hold more floats, so wide figures stay near their text.
+\renewcommand{\topfraction}{.9}
+\renewcommand{\dbltopfraction}{.9}
+\renewcommand{\textfraction}{.08}
+\renewcommand{\floatpagefraction}{.8}
+\renewcommand{\dblfloatpagefraction}{.8}
+\setcounter{dbltopnumber}{2}
+
+\begin{document}
+
+\title{Ping: A Post-Quantum Secure Messenger}
+
+\author{
+\IEEEauthorblockN{Diego Dorta, Samarth Bhatia}
+\IEEEauthorblockA{\textit{Bachelor in Computing and Mathematics} \\
+\textit{Universidad Carlos III de Madrid (UC3M)}, Madrid, Spain \\
+\{100600122, 100616912\}@alumnos.uc3m.es}
+}
+
+\maketitle
+
+\begin{abstract}
+Ping is a command-line messenger where several users share one data folder on one machine. Every message is encrypted and signed, and every public key is certified by a small certificate authority of our own. All the asymmetric cryptography is post-quantum: messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, private keys are sealed with AES-256-GCM under a key derived from the password with Scrypt, and a two-level PKI is checked against a pinned Root. This report describes the design and the reasons behind it, how we tested it, and what it does not protect against.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Cryptography, Post-Quantum Cryptography, ML-KEM, ML-DSA, Authenticated Encryption, Public Key Infrastructure, Secure Messaging.
+\end{IEEEkeywords}
+
+\noindent\textit{\footnotesize Figures in and parts of this report were authored by AI.}
+
+% =========================================================================
+\section{The app}
+\label{sec:app}
+
+Ping is a command-line messenger where several users share one data folder on one machine. Every message is encrypted and signed, and every public key is certified by a small certificate authority of our own. All the asymmetric cryptography is NIST post-quantum (ML-DSA~\cite{fips204} and ML-KEM~\cite{fips203}) based.
+
+There are two roles:
+
+\begin{itemize}
+  \item \textbf{The CA administrator} creates the Root CA and the Sub-CA once, and then approves each new user.
+  \item \textbf{The users} sign up, wait for approval, log in and chat.
+\end{itemize}
+
+There is no server and no network. Every command reads and writes the shared folder (\code{--home}, by default \code{./ping_data}). This is why we treat anyone with access to that folder as a possible attacker, and why every file is sealed, signed or verified before we trust it.
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[caption={Layout of the shared data folder}, label={lst:folder}]
+ping_data/
+  pki/        root.crt.pem  sub.crt.pem  root.key.json  sub.key.json
+  requests/   <user>.json
+  certs/      <user>/sign.crt.pem  <user>/kem.crt.pem
+  users/      <user>/account.json  sign.key.json  kem.key.json
+              trust.json  seq/<peer>.json
+  mail/       <a>__<b>/<msg_id>.json
+\end{lstlisting}
+
+\begin{table}[!t]
+  \centering\footnotesize
+  \caption{The Commands of Ping}
+  \label{tab:commands}
+  \begin{tabularx}{\columnwidth}{@{}l l L@{}}
+    \toprule
+    \textbf{Command} & \textbf{Who} & \textbf{What it does} \\
+    \midrule
+    \code{init-pki} & admin & Creates the Root CA and the Sub-CA, each key sealed under its own passphrase \\ \addlinespace[2pt]
+    \code{ca list} & admin & Lists the sign-ups waiting for approval \\ \addlinespace[2pt]
+    \code{ca approve <user>} & admin & Checks the request and issues the user's two certificates \\ \addlinespace[2pt]
+    \code{ca renew <user>} & admin & Issues fresh certificates for the same keys \\ \addlinespace[2pt]
+    \code{signup} & user & Creates the account, the keys and the certification request \\ \addlinespace[2pt]
+    \code{login} & user & Opens the chat menu: \code{chats}, \code{open <peer>}, \code{fingerprints}, \code{logout} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Table~\ref{tab:commands} lists the commands. Adding \code{--trace} before a command prints every cryptographic step with the algorithm and the sizes, but never any key or password. Running \code{python -m ping} with no command opens an interactive session with the same commands. Fig.~\ref{fig:read} shows a session with \code{--trace}.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.72\textwidth]{05_bobby-read}
+  \caption{Bobby logs in and reads Alice's message.}
+  \label{fig:read}
+\end{figure*}
+
+% =========================================================================
+\section{Threat model}
+\label{sec:threat}
+
+Our attacker is anyone who can read and write the shared data folder: another user of the same machine, or malware running as them. They can read, change, delete, copy or add any file in it.
+
+Against this attacker, Ping guarantees that:
+
+\begin{itemize}
+  \item nobody can read another user's messages or private keys;
+  \item nobody can forge a message, replace someone's public key or change a message without the reader rejecting it and saying why;
+  \item both people in a conversation always see the same text.
+\end{itemize}
+
+The following is out of scope, and we say it openly:
+
+\begin{itemize}
+  \item \textbf{Metadata:} folder names and file times show who talks to whom, and when.
+  \item \textbf{A stolen Sub-CA:} with the Sub-CA key and its passphrase, an attacker could certify fake keys. There is no revocation list.
+  \item \textbf{Offline guessing:} if a key file is stolen, Scrypt makes guessing the password slow, but not impossible.
+  \item \textbf{No forward secrecy:} a stolen KEM key plus the password decrypts that user's past messages.
+  \item \textbf{Deleting messages:} we cannot stop it without copies elsewhere, but signed sequence numbers show when one is missing (Section~\ref{sec:signatures}).
+  \item \textbf{Memory:} Python cannot reliably wipe secrets from memory.
+\end{itemize}
+
+% =========================================================================
+\section{Algorithms}
+\label{sec:algorithms}
+
+We use only the \code{cryptography} library (pyca, version 50)~\cite{pyca}, which already implements the post-quantum algorithms. We did not implement any algorithm ourselves: our work is how they are combined. Table~\ref{tab:library} lists the functions we use, and Table~\ref{tab:algorithms} the algorithms.
+
+\begin{table*}[!t]
+  \centering\footnotesize
+  \caption{What We Use from the Cryptography Library, and Why}
+  \label{tab:library}
+  \begin{tabularx}{\textwidth}{@{}>{\hsize=.55\hsize}L >{\hsize=1.56\hsize}L >{\hsize=.55\hsize}L >{\hsize=1.34\hsize}L@{}}
+    \toprule
+    \textbf{What we need} & \textbf{Function in \code{cryptography}} & \textbf{Where} & \textbf{Why we did it this way} \\
+    \midrule
+    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). We always pass a \textbf{context} string, so a signature made for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
+    \addlinespace
+    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It gives a fresh 32-byte shared secret per message, which we then turn into an AES key. \\
+    \addlinespace
+    Authenticated encryption & \code{AESGCM(key).encrypt(nonce, data, aad)}, \code{.decrypt(...)} & \code{keystore.py}, \code{messaging.py} & AES-GCM encrypts and authenticates at the same time and lets us add associated data (AAD). We did not use \code{Fernet} because it has no AAD and uses AES-CBC + HMAC inside. \\
+    \addlinespace
+    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{ca.py} & Scrypt is slow and needs a lot of memory (128 MiB per guess), so guessing passwords with GPUs is expensive. PBKDF2 only costs time, not memory. \\
+    \addlinespace
+    Key derivation & \code{HKDF(hashes.SHA256(), length=32, salt=None, info=label)} & \code{auth.py}, \code{messaging.py} & HKDF turns one secret into several independent keys, one per label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}), so no key is used for two jobs. \\
+    \addlinespace
+    Certificates & \code{x509.CertificateBuilder()}, \code{x509.CertificateSigningRequestBuilder()}, \code{builder.sign(key, None)} & \code{pki.py}, \code{ca.py} & We build real X.509 v3 certificates and CSRs. The algorithm is \code{None} because ML-DSA hashes the data internally. \\
+    \addlinespace
+    Checking certificates & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & The library checks each signature and the issuer name. Everything else (pin, dates, flags, key types, names) we check ourselves in \code{verify_chain}, because the library does not do it for us. \\
+    \addlinespace
+    Saving keys & \code{private_bytes(DER, PKCS8, NoEncryption())}, \code{public_bytes(DER, SubjectPublicKeyInfo)}, \code{load_der_private_key()} & \code{keystore.py}, \code{util.py} & The private key leaves the library unencrypted only to go straight into our AES-GCM container (Section~\ref{sec:sealed}). We did not use the library's own encrypted PEM because it is not authenticated. \\
+    \addlinespace
+    Errors & \code{InvalidSignature}, \code{InvalidTag} & everywhere & We catch these and turn them into a clear reason (\code{bad signature}, \code{decryption failed}, \dots{}) instead of crashing. \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+From the Python standard library we only use \code{os.urandom} (salts, nonces, message ids), \code{hashlib.sha256} (fingerprints and the plaintext commitment) and \code{hmac} (\code{hmac.digest} for the login verifier and \code{hmac.compare_digest} to compare it in constant time).
+
+All of this lives in the \code{hazmat} part of the library, which is meant for people who combine the primitives themselves. We needed it because the simple recipes (like \code{Fernet}) do not support post-quantum algorithms or associated data.
+
+\begin{table}[!t]
+  \centering\footnotesize
+  \caption{Algorithms and Reasons}
+  \label{tab:algorithms}
+  \begin{tabularx}{\columnwidth}{@{}>{\hsize=.8\hsize}L >{\hsize=.95\hsize}L >{\hsize=1.25\hsize}L@{}}
+    \toprule
+    \textbf{Role} & \textbf{Algorithm} & \textbf{Why} \\
+    \midrule
+    Root CA signature & ML-DSA-87 (FIPS 204) & Highest security level, for the key that lives longest (10 years) and that everything depends on \\
+    \addlinespace
+    Sub-CA and user signatures & ML-DSA-65 (FIPS 204) & NIST category 3, about the security of AES-192 \\
+    \addlinespace
+    Key encapsulation & ML-KEM-768 (FIPS 203) & NIST category 3, the level recommended for general use \\
+    \addlinespace
+    Authenticated encryption & AES-256-GCM & Grover's algorithm only halves the key strength, leaving about 128 bits \\
+    \addlinespace
+    Password hashing & Scrypt ($n = 2^{17}$, $r = 8$, $p = 1$) & Memory-hard: each guess needs 128 MiB, so guessing on a GPU is slow \\
+    \addlinespace
+    Key derivation, MAC, hash & HKDF-SHA256, HMAC-SHA256, SHA-256 & Standard, and every derived key gets its own label \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\textit{Why post-quantum.} Shor's algorithm would break RSA and elliptic curves (ECDH, Ed25519). For a messenger the key exchange is the most urgent part: messages recorded today could be decrypted once a quantum computer exists (``harvest now, decrypt later''). We also use post-quantum signatures, for consistency and because CA keys live for years. Symmetric algorithms only need longer keys, which is why we use AES-256 and not AES-128.
+
+\textit{The cost is size.} An ML-DSA-65 public key is 1,952 bytes and a signature 3,309 bytes, against 32 and 64 for Ed25519. An ML-KEM-768 public key is 1,184 bytes and a ciphertext 1,088 bytes, against 32 and 32 for X25519. Speed is similar. For a messenger like ours this is not a problem.
+
+\textit{Caveat.} ML-KEM and ML-DSA have had much less public analysis than the classical algorithms, so real systems often combine both (hybrid schemes). Ping is post-quantum only by choice; a hybrid X25519 + ML-KEM is a possible extension.
+
+\textit{Domain separation.} Every signature uses ML-DSA's \emph{context} parameter (\code{ping/v1/envelope} for messages, \code{ping/v1/kem-bind} for the key binding), so a signature made for one purpose is rejected for any other. In the same way, every hash and key derivation starts with its own label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}, \dots{}).
+
+% =========================================================================
+\section{User authentication}
+\label{sec:auth}
+
+A user logs in with a username and a password of at least 12 characters. The password is never stored: we only store a salt and a \emph{verifier}, from which the password cannot be recovered.
+
+The password goes through Scrypt with a random 16-byte salt, and the result is split with HKDF into two independent keys (\code{ping/auth.py}):
+
+\Needspace{14\baselineskip}
+\begin{lstlisting}[language=Python, caption={Password hashing and the login verifier (\texttt{ping/auth.py})}, label={lst:auth}]
+SCRYPT = {"n": 2**17, "r": 8, "p": 1}
+
+def derive(password: str, salt: bytes) -> tuple[bytes, bytes]:
+    """Return (k_auth, k_file). k_auth only proves the password;
+    k_file opens key files."""
+    pw_key = Scrypt(salt=salt, length=32, **SCRYPT).derive(
+        password.encode("utf-8"))
+    return _hkdf(pw_key, b"ping/auth"), _hkdf(
+        pw_key, b"ping/keyfile")
+
+def make_verifier(k_auth: bytes) -> bytes:
+    return hmac.digest(k_auth, b"ping/login-v1", "sha256")
+
+def check_verifier(k_auth: bytes, verifier: bytes) -> bool:
+    return hmac.compare_digest(make_verifier(k_auth), verifier)
+\end{lstlisting}
+
+The file \code{users/alice/account.json} only holds this:
+
+\Needspace{5\baselineskip}
+\begin{lstlisting}[caption={Contents of \texttt{users/alice/account.json}}, label={lst:account}]
+{"v": 1, "user": "alice", "salt": "Rf5XDxq4Cun_XNjM4mVnXw",
+ "verifier": "H_2YGIrD9V-M3szpYBdLxuMH5mmVbF4WIs_ikmu6R_g"}
+\end{lstlisting}
+
+Why we did it this way:
+
+\begin{itemize}
+  \item \textbf{Scrypt} is memory-hard: each guess needs 128 MiB ($128 \cdot r \cdot n$ bytes), so an attacker with a stolen \code{account.json} cannot try millions of passwords per second on a GPU. The salt makes precomputed tables useless.
+  \item \textbf{Two keys from one password.} \code{K_auth} only proves the password and \code{K_file} only opens the user's encrypted files. So the stored verifier gives nothing that helps to open a key file. It also lets us tell a wrong password (the verifier fails) from a tampered file (the verifier passes but decryption fails).
+  \item \textbf{Constant-time comparison} (\code{hmac.compare_digest}), so the time of the check does not leak how many bytes were right.
+  \item \textbf{Same error, same cost.} A wrong password and an unknown username both print \code{error: wrong username or password}. For an unknown user we still run one Scrypt with a dummy salt, so the response time does not reveal which usernames exist.
+\end{itemize}
+
+After the password, login also opens the sealed key files and checks the user's own certificates against their pinned Root (Section~\ref{sec:pki}). This is the login with \code{--trace}:
+
+\Needspace{11\baselineskip}
+\begin{lstlisting}[caption={Login with \texttt{-{}-trace}}, label={lst:login}]
+$ uv run python -m ping --trace login
+Username: alice
+Password (typing is hidden):
+[trace] Scrypt + HKDF; HMAC verifier == stored ✔
+[trace] AES-256-GCM open trust.json, sign.key.json, kem.key.json ✔
+[trace] Root fingerprint == pinned ✔
+[trace] ML-DSA.Verify Root->Sub-CA->alice (sign) ✔
+[trace] Root fingerprint == pinned ✔
+[trace] ML-DSA.Verify Root->Sub-CA->alice (kem) ✔
+[trace] own sign and KEM certificates verify and match the local keys ✔
+Logged in as alice. Commands: chats, open <peer>, fingerprints, logout
+\end{lstlisting}
+
+% =========================================================================
+\section{Key management}
+\label{sec:keys}
+
+Every key has one purpose, and every private key is stored encrypted. No password, passphrase or key is ever written in the code or in the repository: passwords are typed at a hidden prompt, and the tests generate random ones on each run. Table~\ref{tab:keys} lists all the keys.
+
+\begin{table*}[!t]
+  \centering\footnotesize
+  \caption{Keys, Where They Are Stored and How They Are Protected}
+  \label{tab:keys}
+  \begin{tabularx}{\textwidth}{@{}>{\hsize=.7\hsize}L l >{\hsize=1.1\hsize}L >{\hsize=1.15\hsize}L >{\hsize=1.2\hsize}L >{\hsize=.85\hsize}L@{}}
+    \toprule
+    \textbf{Key} & \textbf{Algorithm} & \textbf{Purpose} & \textbf{Stored in} & \textbf{Protected by} & \textbf{Lifetime} \\
+    \midrule
+    Root CA & ML-DSA-87 & Signs the Sub-CA certificate, once & \code{pki/root.key.json} & AES-256-GCM under Scrypt(Root passphrase) & 10 years \\
+    \addlinespace
+    Sub-CA & ML-DSA-65 & Signs user certificates & \code{pki/sub.key.json} & AES-256-GCM under Scrypt(Sub-CA passphrase) & 5 years \\
+    \addlinespace
+    User signing & ML-DSA-65 & CSR, KEM binding, messages & \code{users/<u>/sign.key.json} & AES-256-GCM under \code{K_file} & certificate: 1 year \\
+    \addlinespace
+    User KEM & ML-KEM-768 & Decrypts the user's own message copies & \code{users/<u>/kem.key.json} & AES-256-GCM under \code{K_file} & certificate: 1 year \\
+    \addlinespace
+    Root pin, sequence counters & data & Trust anchor, message numbering & \code{users/<u>/trust.json}, \code{seq/} & AES-256-GCM under \code{K_file} &  \\
+    \addlinespace
+    \code{K_auth}, \code{K_file} & 32 bytes & Check the password, open the user's files & memory only &  & one login \\
+    \addlinespace
+    Per-message key & 32 bytes & Encrypts one copy of one message & memory only &  & one message \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+The main decisions:
+
+\begin{itemize}
+  \item \textbf{One key per purpose.} Each user has two key pairs: ML-DSA-65 to sign and ML-KEM-768 to receive. ML-KEM cannot sign anyway, and the certificates' KeyUsage makes sure a key is never used for the other job.
+  \item \textbf{The CA keys are separate and offline.} The Root and the Sub-CA have different passphrases (\code{init-pki} refuses equal ones). The Root key signs the Sub-CA certificate once and is never opened again. Only the admin commands open the Sub-CA key; no user process ever holds a CA key.
+  \item \textbf{Private keys are stored as PKCS\#8} (54 bytes for ML-DSA, 86 bytes for ML-KEM: only the seed) inside an AES-256-GCM container. Public keys only travel inside X.509 certificates.
+  \item \textbf{Safe file writing.} Key files are created with mode 0600 and never overwrite an existing file. Other files are written to a temporary file and then renamed, so a crash never leaves a half-written file.
+\end{itemize}
+
+We did not use the standard encrypted PEM format for private keys because it uses AES-CBC, which is not authenticated: a changed file could go unnoticed. Our container is explained in the next section.
+
+% =========================================================================
+\section{Authenticated encryption}
+\label{sec:aead}
+
+We use AES-256-GCM in two places: for every file we store (private keys, the Root pin, the counters) and for every message. In both, the data that must not change but does not need to be secret goes as \emph{associated data} (AAD): it is not encrypted, but any change to it breaks the GCM tag.
+
+\subsection{Sealed files}
+\label{sec:sealed}
+
+Every private key and every per-user file is a container like this one (\code{users/alice/sign.key.json}):
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[caption={A sealed file: \texttt{users/alice/sign.key.json}}, label={lst:container}]
+{
+ "v": 1, "alg": "AES-256-GCM", "kdf": "user-login",
+ "owner": "alice", "role": "user-sign",
+ "pub_fp":
+  "e2c58a3e97751c6b28ae2edc2622aa22be8064bcda4054fc415f56842d8d51ee",
+ "nonce": "Q7k47XSgr1Be4cqg",
+ "ct":
+  "1PbnkBwq6AsEoODkipqwvKe-U2J5kjwvbzqP6MhisAZREndRBlJBiolmStHLrL_h9ZLDSYL1-..."
+}
+\end{lstlisting}
+
+\code{ct} is the PKCS\#8 private key encrypted with AES-256-GCM under \code{K_file} (or, for the CA keys, under a key derived from the passphrase). Every other field is the AAD (\code{ping/keystore.py}):
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[language=Python, caption={Sealing a file (\texttt{ping/keystore.py})}, label={lst:seal}]
+def seal(payload: bytes, kek: bytes, *, owner: str,
+         role: str, pub_fp: str, kdf) -> dict:
+    container = {"v": 1, "alg": "AES-256-GCM", "kdf": kdf,
+                 "owner": owner, "role": role, "pub_fp": pub_fp,
+                 "nonce": util.b64e(os.urandom(12))}
+    ct = AESGCM(kek).encrypt(util.b64d(container["nonce"]),
+                             payload, _aad(container))
+    container["ct"] = util.b64e(ct)
+    return container
+\end{lstlisting}
+
+Because the metadata is in the AAD, changing the owner, the role or the KDF parameters breaks the tag, and so does copying one user's key file over another's (the owner is different). After decrypting, we also check that the key's public half matches \code{pub_fp} and the user's certificate. The nonce is 12 random bytes, new for every encryption.
+
+\subsection{Messages (KEM-DEM)}
+\label{sec:messages}
+
+A message is encrypted separately for each reader (the recipient, and the sender so they can read their own history). For each reader R we encapsulate a fresh secret to R's ML-KEM-768 key, derive an AES key from it with HKDF, and encrypt with AES-256-GCM (\code{ping/messaging.py}, \code{send}):
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[language=Python, caption={Encrypting one copy per reader (\texttt{ping/messaging.py})}, label={lst:send}]
+for reader, ek in ((peer, peer_ek),
+                   (me, session.keys.kem_priv.public_key())):
+    shared, kem_ct = ek.encapsulate()  # ML-KEM-768
+    key = _dem_key(shared, kem_ct, util.spki(ek), header)  # HKDF-SHA256
+    nonce = os.urandom(12)
+    aad = util.canon({"header": header, "r": reader})
+    ctext = AESGCM(key).encrypt(nonce, pt_salt + plaintext, aad)
+\end{lstlisting}
+
+The details that matter:
+
+\begin{itemize}
+  \item \textbf{Before encrypting, we verify the recipient's KEM certificate} with \code{verify_chain} (Section~\ref{sec:pki}). Otherwise an attacker could replace it with their own key.
+  \item \textbf{The key derivation is bound to the context:} HKDF takes the label \code{ping/v1/dem}, the KEM ciphertext, the hash of the recipient's public key and the hash of the header. A key is useful for one message and one reader only.
+  \item \textbf{The header goes in the AAD}, together with the reader's name. Changing the header, or moving a copy to another reader, makes decryption fail.
+  \item \textbf{Both copies hold the same text.} The signed header carries a commitment $\mathrm{SHA256}(\texttt{\textquotedbl ping/v1/pt\textquotedbl} \parallel \mathit{salt} \parallel \mathit{text})$, and each reader checks it after decrypting. So the sender cannot send one text to Bob and keep another in their own copy.
+\end{itemize}
+
+Fig.~\ref{fig:send} shows what sending one message looks like with \code{--trace}.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.72\textwidth]{04_alice-send}
+  \caption{Alice logs in and sends a message to Bobby.}
+  \label{fig:send}
+\end{figure*}
+
+% =========================================================================
+\section{Digital signatures}
+\label{sec:signatures}
+
+We use ML-DSA signatures in four places: the CA signs certificates (Section~\ref{sec:pki}), the user signs their CSR and the KEM binding when signing up (Section~\ref{sec:pki}), and the user signs every message. Here we explain the message signature.
+
+\subsection{Encrypt-then-sign}
+\label{sec:ets}
+
+Once both copies are encrypted, the sender signs the header together with both encrypted copies, with the context \code{ping/v1/envelope}:
+
+\Needspace{5\baselineskip}
+\begin{lstlisting}[language=Python, caption={Signing the envelope (\texttt{ping/messaging.py})}, label={lst:sign}]
+sig = session.keys.sign_priv.sign(
+    util.canon({"header": header, "to": to}), CONTEXT_ENVELOPE)
+envelope = {"header": header, "to": to, "sig": util.b64e(sig)}
+\end{lstlisting}
+
+The signature covers everything written to disk except itself: the header and, for each reader, the KEM ciphertext, the nonce and the AES-GCM ciphertext. \code{util.canon} writes the JSON always in the same way (sorted keys, no spaces), so the signer and the reader sign and verify exactly the same bytes. This is the header of the message from Section~\ref{sec:aead}:
+
+\Needspace{11\baselineskip}
+\begin{lstlisting}[caption={Header of a message}, label={lst:header}]
+"header": {
+  "v": 1, "msg_id": "44c62e433962e81232462e3951f24588", "seq": 0,
+  "sender": "alice", "recipient": "bobby", "ts": 1796474945,
+  "sender_sign_fp":
+   "e2c58a3e97751c6b28ae2edc2622aa22be8064bcda4054fc415f56842d8d51ee",
+  "sender_kem_fp":
+   "420225dca17ab72713bc0ca896f456901cd43e8cf2844ee6fc08943faeaa1c43",
+  "recipient_kem_fp":
+   "a6d0eae20ef8dd4ff3904990475ccb9672ab5e3198aa896a14816848faa51cfb",
+  "pt_commit": "m3QcBkZRmhm-MggGoMXgjva1MPw3uvOMn3UoCtR_GIY"
+}
+\end{lstlisting}
+
+We chose encrypt-then-sign because the reader can check the signature \textbf{before decrypting anything}. A changed or forged message is thrown away without touching the KEM key, and nobody can strip Alice's signature and re-sign her ciphertext under their own name, because the header (signed) names both the sender and the recipient.
+
+\subsection{Reading a message}
+\label{sec:reading}
+
+The reader checks every message file on its own, in this order, and stops at the first failure (\code{ping/messaging.py}):
+
+\begin{enumerate}
+  \item \textbf{Schema:} the file is valid JSON, under 1 MB, with exactly the expected fields and types.
+  \item \textbf{Sender certificate:} \code{verify_chain} on the sender's signing certificate, and its key must match \code{sender_sign_fp} in the header.
+  \item \textbf{Signature}, before any decryption.
+  \item \textbf{Addressing:} the message is between me and this peer, and encrypted to my KEM key.
+  \item \textbf{Decryption:} ML-KEM decapsulation, HKDF and AES-GCM.
+  \item \textbf{Commitment:} the decrypted text matches \code{pt_commit}.
+\end{enumerate}
+
+A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reason>}, never as text, and it never hides the other messages. Table~\ref{tab:reasons} lists the reasons.
+
+\begin{table}[!t]
+  \centering\footnotesize
+  \caption{Reasons Shown When a Message Is Rejected}
+  \label{tab:reasons}
+  \begin{tabularx}{\columnwidth}{@{}>{\hsize=1.15\hsize}L >{\hsize=.85\hsize}L@{}}
+    \toprule
+    \textbf{What the attacker did} & \textbf{Reason shown} \\
+    \midrule
+    Broke the JSON, removed fields, file over 1 MB & \code{malformed} \\ \addlinespace[2pt]
+    Used a rogue CA, an expired or wrong-purpose certificate, a swapped Root & \code{sender certificate invalid} \\ \addlinespace[2pt]
+    Used a valid certificate of another user under the sender's name & \code{sender key mismatch} or \code{bad signature} \\ \addlinespace[2pt]
+    Changed anything in the header, the copies or the signature & \code{bad signature} \\ \addlinespace[2pt]
+    Copied the message into another conversation & \code{wrong conversation} \\ \addlinespace[2pt]
+    Changed the ciphertext and signed it again & \code{decryption failed} \\ \addlinespace[2pt]
+    Put different texts in the two copies & \code{copies differ} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Sequence numbers}
+\label{sec:seq}
+
+Each sender numbers their messages in each conversation (0, 1, 2, \dots{}) inside the signed header. The next number comes from a sealed counter in \code{users/<u>/seq/<peer>.json}, reserved before the message is written, so a number is never reused. When reading, a gap shows as \warnsign~\code{MISSING} and two different messages with the same number as \warnsign~\code{CONFLICT}. We cannot stop an attacker from deleting a message, but this way the reader notices.
+
+\subsection{Domain separation}
+\label{sec:domain}
+
+The binding signed at sign-up uses another context, \code{ping/v1/kem-bind}. ML-DSA includes the context in what it signs, so a signature made for one purpose fails for any other: a binding can never pass as a message, and the other way round.
+
+% =========================================================================
+\section{Mini-PKI}
+\label{sec:pki}
+
+Every public key in Ping is certified by our own two-level PKI: a Root CA signs a Sub-CA, and the Sub-CA signs two certificates for each user (Fig.~\ref{fig:pki}). Before any public key is used, its whole chain is verified against the Root that the user pinned when signing up.
+
+\begin{figure}[!t]
+  \centering
+  \begin{tikzpicture}[
+      cert/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, inner sep=4pt},
+      signs/.style={-{Stealth}, semithick},
+      note/.style={font=\scriptsize\itshape}]
+    \node[cert] (root) {\textbf{Root CA}\\ML-DSA-87, self-signed, CA, path length 1\\10 years (pinned by every user)};
+    \node[cert, below=6mm of root] (sub) {\textbf{Sub-CA}\\ML-DSA-65, CA, path length 0\\5 years};
+    \node[cert, below=8mm of sub, xshift=-21.5mm] (sign) {\textbf{alice: signing certificate}\\ML-DSA-65\\\texttt{digitalSignature} only\\1 year};
+    \node[cert, below=8mm of sub, xshift=21.5mm] (kem) {\textbf{alice: KEM certificate}\\ML-KEM-768\\\texttt{keyEncipherment} only\\1 year};
+    \draw[signs] (root) -- node[note, right] {signs, once} (sub);
+    \draw[signs] (sub) -- node[note, left=1mm] {signs} (sign);
+    \draw[signs] (sub) -- node[note, right=1mm] {signs} (kem);
+  \end{tikzpicture}
+  \caption{The certificate hierarchy of Ping.}
+  \label{fig:pki}
+\end{figure}
+
+\subsection{Who signs what}
+\label{sec:who}
+
+\begin{itemize}
+  \item \textbf{The CA is an offline admin command} (\code{init-pki} and \code{ca ...}), never part of a user's process. Its two private keys are sealed in \code{pki/} under two different passphrases (Fig.~\ref{fig:enrol}, top).
+  \item \textbf{The Root} signs only its own certificate and the Sub-CA certificate, at \code{init-pki}. After that it is never used again. If the Sub-CA were stolen, the Root could create a new Sub-CA and the users would not need to change their pin.
+  \item \textbf{The Sub-CA} signs the users' certificates. Its \code{path length = 0} means it cannot create other CAs.
+  \item \textbf{Two certificates per user}, one per key and purpose. KeyUsage allows exactly one action: \code{digitalSignature} for the ML-DSA key, \code{keyEncipherment} for the ML-KEM key.
+\end{itemize}
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.72\textwidth]{01_init-pki}\\[4pt]
+  \includegraphics[width=.72\textwidth]{02_signup}\\[4pt]
+  \includegraphics[width=.72\textwidth]{03_ca-approve}
+  \caption{From an empty folder to a certified user. Top: \texttt{init-pki} creates the Root CA and the Sub-CA. Middle: Alice signs up. Bottom: the admin approves Alice.}
+  \label{fig:enrol}
+\end{figure*}
+
+\subsection{From sign-up to certificate}
+\label{sec:enrol}
+
+At sign-up, the user writes a request \code{requests/<user>.json} with three things (Fig.~\ref{fig:enrol}, middle):
+
+\begin{itemize}
+  \item a \textbf{CSR} with their name and ML-DSA public key, signed with their ML-DSA private key (this proves they hold that key);
+  \item their \textbf{ML-KEM public key};
+  \item a \textbf{binding}: a signature with the ML-DSA key over the username and the fingerprint of the ML-KEM key, with context \code{ping/v1/kem-bind}. An ML-KEM key cannot sign its own CSR, so the binding is what ties it to the same person.
+\end{itemize}
+
+Then \code{ca approve alice} checks the CSR signature, that the CSR names alice and holds an ML-DSA-65 key, that the KEM key is ML-KEM-768, the binding, and that alice has no certificates yet. All of this is checked before asking for the Sub-CA passphrase (Fig.~\ref{fig:enrol}, bottom).
+
+\textit{The CA builds each certificate itself.} It ignores anything requested in the CSR and sets the subject, the SAN \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}). A user who asks to be a CA in their CSR still gets a normal user certificate. Both certificates are written to a temporary folder that is then renamed, so an approval is all or nothing.
+
+\subsection{The trust pin}
+\label{sec:pin}
+
+At sign-up the user is shown the Root fingerprint (SHA-256 of the Root public key) and confirms it matches the one the admin announced by another channel. It is then stored sealed in \code{users/<user>/trust.json}, under \code{K_file}.
+
+This is what makes the PKI trustworthy. Checking signatures only proves that a certificate was signed by the owner of the next key up the chain. If an attacker replaced both CA certificates in the shared folder with their own PKI, every signature in their chain would be valid. Their Root, though, has a different fingerprint from the pinned one, so it is rejected. The Root's self-signature proves nothing on its own: the trust comes from the pinned copy. And because the pin itself is sealed, the attacker cannot replace it either.
+
+\subsection{\texttt{verify\_chain}, on every use}
+\label{sec:chain}
+
+\code{pki.verify_chain} runs every time a public key is used: before encrypting to someone, before checking a sender's signature, and at login on the user's own certificates. Nothing is cached as trusted. It checks, in this order:
+
+\begin{enumerate}
+  \item The Root fingerprint equals the user's pin.
+  \item Each signature: Root self-signed, Sub-CA signed by the Root, user certificate signed by the Sub-CA (\code{verify_directly_issued_by}, which also checks the issuer name).
+  \item The validity period of all three certificates.
+  \item Root and Sub-CA are CAs allowed to sign certificates, the Sub-CA has path length 0, and the user certificate is not a CA.
+  \item The key types: ML-DSA-87 for the Root, ML-DSA-65 for the Sub-CA, and ML-DSA-65 or ML-KEM-768 for the user depending on the purpose.
+  \item KeyUsage matches the purpose exactly, so a KEM certificate can never be used to sign, and the other way round.
+  \item The CN and the SAN both name the expected user.
+\end{enumerate}
+
+Any failure raises \code{ChainError} with the reason, for example \code{root fingerprint does not match pin} or \code{wrong subject: certificate is not for 'alice'}.
+
+\subsection{Renewal}
+\label{sec:renewal}
+
+User certificates last one year. \code{ca renew <user>} issues fresh certificates for the user's \textbf{same} keys, so old messages still verify (their headers carry the same key fingerprints). Before renewing, it checks that the current certificates were issued by our CA for that user, so a key planted in the shared folder is never certified.
+
+% =========================================================================
+\section{Testing}
+\label{sec:testing}
+
+We tested Ping in three ways: unit tests, a full flow check, and a demo that runs real attacks against a working installation.
+
+\subsection{Unit tests}
+\label{sec:unit}
+
+There are 217 tests with pytest, in 17 files, one per module (\code{test_auth.py}, \code{test_keystore.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that every rejection case is rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. No test uses a fixed password: every run generates random ones. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 216 passed and 1 skipped.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth, viewport=0 0 1100 130, clip]{06_pytest}
+  \caption{The unit tests on Windows.}
+  \label{fig:pytest}
+\end{figure}
+
+\subsection{Full flow check}
+\label{sec:flow}
+
+\code{scripts/flow_check.py} runs the whole program through the CLI, as a user would: create the PKI, sign up and approve three users, log in, send and read messages in both directions, renew a certificate and check that old messages still verify. It makes 64 checks and all of them pass (64/64).
+
+\subsection{Attack demo}
+\label{sec:attacks}
+
+\code{scripts/tamper_demo.py} creates a real installation in a temporary folder (real Scrypt, users alice, bobby, carol and the attacker mallory) and runs ten attacks against it. An attack counts as stopped only if Ping raises the expected error. The script exits with code 1 if any attack gets through. Fig.~\ref{fig:tamper} shows the result.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.8\textwidth]{07_tamper-demo}
+  \caption{\texttt{tamper\_demo.py}: 10/10 attacks rejected.}
+  \label{fig:tamper}
+\end{figure*}
+
+Each attack tests one part of the design (Table~\ref{tab:attacks}).
+
+\begin{table}[!t]
+  \centering\footnotesize
+  \caption{What Stops Each Attack}
+  \label{tab:attacks}
+  \begin{tabularx}{\columnwidth}{@{}>{\hsize=.95\hsize}L >{\hsize=1.05\hsize}L l@{}}
+    \toprule
+    \textbf{Attack} & \textbf{What stops it} & \textbf{Section} \\
+    \midrule
+    Flip a byte in a header & ML-DSA signature over the whole envelope & \ref{sec:ets} \\ \addlinespace[2pt]
+    Mallory signs as alice & Sender key must match alice's certificate & \ref{sec:reading} \\ \addlinespace[2pt]
+    Copy into another conversation & Sender and recipient are in the signed header & \ref{sec:reading} \\ \addlinespace[2pt]
+    Rogue-CA certificate for bobby & Chain must reach our Sub-CA & \ref{sec:chain} \\ \addlinespace[2pt]
+    Swap the Root file & Pinned Root fingerprint & \ref{sec:pin} \\ \addlinespace[2pt]
+    Read after expiry & Validity checked on every use & \ref{sec:chain} \\ \addlinespace[2pt]
+    KEM certificate used to sign & Key type and KeyUsage per purpose & \ref{sec:chain} \\ \addlinespace[2pt]
+    Wrong password & Scrypt + HMAC verifier & \ref{sec:auth} \\ \addlinespace[2pt]
+    Flip a byte in a key file & AES-GCM tag & \ref{sec:sealed} \\ \addlinespace[2pt]
+    Copy bobby's key file over alice's & Owner in the AAD & \ref{sec:sealed} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% =========================================================================
+\section{Limitations and possible extensions}
+\label{sec:limits}
+
+\subsection{Limitations}
+\label{sec:limitations}
+
+Ping protects the content of messages and who wrote them, but some things are out of its scope. We prefer to say them clearly:
+
+\begin{itemize}
+  \item \textbf{Metadata is visible.} Anyone who can read the shared folder sees who talks to whom, when, and roughly how long each message is (the header is signed but not encrypted, and the file names show the conversation).
+  \item \textbf{No revocation.} There is no CRL or OCSP. If a user's key is stolen, the only protection is the one-year expiry; the admin cannot cancel a certificate earlier.
+  \item \textbf{No forward secrecy.} Each message is encrypted to the reader's long-term ML-KEM key. If that key and the password are stolen later, old messages can be decrypted. Signal-style protocols avoid this with keys that change on every message, but that is much more complex.
+  \item \textbf{No proof of possession for the KEM key.} The binding proves that the owner of the ML-DSA key chose this ML-KEM key, not that they hold its private part. A user could only harm themselves with this (they would not be able to read their own messages).
+  \item \textbf{Deletion cannot be prevented.} An attacker with write access to the folder can delete messages. Sequence numbers make it visible (\code{MISSING}), but they cannot bring the message back.
+  \item \textbf{Keys in memory.} Python does not let us reliably erase keys from memory, so \code{K_file} and the private keys stay in RAM until the program ends.
+\end{itemize}
+
+\subsection{Possible extensions}
+\label{sec:extensions}
+
+\begin{itemize}
+  \item \textbf{Hybrid KEM} (X25519 + ML-KEM-768), so that the messages stay safe even if a weakness is found in ML-KEM, which is still a young standard.
+  \item \textbf{Proof of possession for the KEM key:} the CA encapsulates a secret to the new key, and the user must return it decrypted before being approved.
+  \item \textbf{Safety numbers:} two users compare a short code made from their key fingerprints, as in Signal, to check each other in person.
+  \item \textbf{Password change:} derive a new \code{K_file} and re-seal the files, without touching the keys or the certificates.
+  \item \textbf{Revocation list:} the Sub-CA signs a list of revoked certificates that \code{verify_chain} checks on every use.
+\end{itemize}
+
+% =========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Ping covers all the parts of the project with post-quantum algorithms: password login with Scrypt and an HMAC verifier, sealed keys with AES-256-GCM, messages encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and a two-level PKI checked against a pinned Root on every use. The 217 tests, the flow check and the 10 attacks in the demo show that the normal use works and that the attacks we thought of are rejected with a clear reason.
+
+% =========================================================================
+% References are numbered in order of first citation (IEEE style).
+\begin{thebibliography}{3}
+
+\bibitem{fips204}
+National Institute of Standards and Technology, \textit{Module-Lattice-Based Digital Signature Standard}, FIPS PUB 204, Aug. 2024. doi: 10.6028/NIST.FIPS.204. \url{https://doi.org/10.6028/NIST.FIPS.204}
+
+\bibitem{fips203}
+National Institute of Standards and Technology, \textit{Module-Lattice-Based Key-Encapsulation Mechanism Standard}, FIPS PUB 203, Aug. 2024. doi: 10.6028/NIST.FIPS.203. \url{https://doi.org/10.6028/NIST.FIPS.203}
+
+\bibitem{pyca}
+Python Cryptographic Authority, ``cryptography,'' version 50. [Online]. Available: \url{https://cryptography.io}
+
+\end{thebibliography}
+
+\end{document}
