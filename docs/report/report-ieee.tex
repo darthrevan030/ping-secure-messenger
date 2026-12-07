@@ -802,13 +802,27 @@ Every public key in Ping is certified by a two-level public key infrastructure (
 \subsection{User Enrolment}
 \label{sec:enrol}
 
-At sign-up, a request containing three elements is written to \code{requests/<user>.json} (Fig.~\ref{fig:signup}):
+At sign-up, a request containing three elements is written to \code{requests/<user>.json} (Listing~\ref{lst:request} and Fig.~\ref{fig:signup}):
 
 \begin{itemize}
   \item a \textbf{CSR} with the username and the ML-DSA public key, signed with the corresponding private key, which proves possession of that key;
   \item the \textbf{ML-KEM public key} of the user;
   \item a \textbf{binding}, consisting of an ML-DSA signature over the username and the fingerprint of the ML-KEM key, with the context \code{ping/v1/kem-bind}. Since an ML-KEM key cannot sign its own CSR, the binding associates it with the holder of the signing key.
 \end{itemize}
+
+\Needspace{12\baselineskip}
+\begin{lstlisting}[language=Python, caption={Construction of a request (\texttt{ping/ca.py})}, label={lst:request}]
+csr = (x509.CertificateSigningRequestBuilder()
+       .subject_name(pki.x509_name(user))
+       .sign(sign_key, None))
+ek_der = util.spki(kem_public_key)
+bind = sign_key.sign(pki.bind_message(user, ek_der),
+                     context=BIND_CONTEXT)
+return {"v": 1, "user": user,
+        "csr": csr.public_bytes(
+            serialization.Encoding.PEM).decode(),
+        "ek": util.b64e(ek_der), "bind": util.b64e(bind)}
+\end{lstlisting}
 
 \begin{figure}[H]
   \centering
@@ -828,7 +842,7 @@ The command \code{ca approve alice} subsequently verifies the signature of the C
 
 \textit{Request fingerprint.} A valid request proves that its author holds the signing key, but not the author's identity. Since \code{requests/} is located in the shared folder, an attacker could replace Alice's request with one containing the attacker's own keys, which the CA would then certify under Alice's name. To prevent this attack, sign-up displays a request fingerprint, defined as SHA-256(\texttt{\textquotedbl ping/v1/request\textquotedbl} $\parallel$ username, signing key fingerprint, KEM key fingerprint) and computed from the keys in memory rather than from the file. Alice communicates this value to the administrator in person. The command \code{ca approve} displays the fingerprint of the stored request, and the administrator confirms that both values match. The file is read again when the certificates are issued, and the approval is refused if its contents have changed in the meantime. This mechanism is the counterpart of the Root pin: the Root fingerprint allows the user to trust the CA, and the request fingerprint allows the CA to trust the user.
 
-\textit{Certificate construction.} The CA disregards any extension requested in the CSR and sets the subject, the subject alternative name (SAN) \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}) itself. A user who requests CA privileges in the CSR therefore receives an ordinary user certificate. Both certificates are written to a temporary folder that is subsequently renamed, which makes the approval atomic. The Root, Sub-CA and user certificates are all constructed by the same function (Listing~\ref{lst:build}).
+\textit{Certificate construction.} The CA disregards any extension requested in the CSR and sets the subject, the subject alternative name (SAN) \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}) itself. A user who requests CA privileges in the CSR therefore receives an ordinary user certificate. Both certificates are written to a temporary folder that is subsequently renamed, which makes the approval atomic. The Root, Sub-CA and user certificates are all constructed by the same function (Listing~\ref{lst:build}), and Fig.~\ref{fig:certs} shows their contents.
 
 \Needspace{17\baselineskip}
 \begin{lstlisting}[language=Python, caption={Building a certificate (\texttt{ping/pki.py})}, label={lst:build}]
@@ -852,6 +866,61 @@ if san_user is not None:
         critical=False)
 return builder.sign(signer, None)
 \end{lstlisting}
+
+\begin{figure*}[!t]
+\begin{minipage}[t]{.487\textwidth}
+\begin{lstlisting}
+demo/pki/root.crt.pem  (10117 bytes)
+  subject   Ping Root CA
+  issuer    Ping Root CA
+  key       MLDSA87
+  valid     2026-12-07 -> 2036-12-04
+  CA        True  path length 1
+  may       key_cert_sign, crl_sign
+  SAN       -
+  serial    10fedc69428f677ecbd8d0351d35...
+  key fp    f52973e8cd8262a9be039ffe0f30355c...
+
+demo/pki/sub.crt.pem  (9248 bytes)
+  subject   Ping Sub-CA
+  issuer    Ping Root CA
+  key       MLDSA65
+  valid     2026-12-07 -> 2031-12-06
+  CA        True  path length 0
+  may       key_cert_sign, crl_sign
+  SAN       -
+  serial    4dda7c4a9aade741f584fede7134...
+  key fp    52dad288857a1bd89c8969d3574c9286...
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{.487\textwidth}
+\begin{lstlisting}
+demo/certs/alice/sign.crt.pem  (7485 bytes)
+  subject   alice
+  issuer    Ping Sub-CA
+  key       MLDSA65
+  valid     2026-12-07 -> 2027-12-07
+  CA        False  path length None
+  may       digital_signature
+  SAN       ['ping:user:alice']
+  serial    100bee38da888b14ad6e66dff72e...
+  key fp    619d45b9df3ab9a4dd6f04303efb6a0b...
+
+demo/certs/alice/kem.crt.pem  (6445 bytes)
+  subject   alice
+  issuer    Ping Sub-CA
+  key       MLKEM768
+  valid     2026-12-07 -> 2027-12-07
+  CA        False  path length None
+  may       key_encipherment
+  SAN       ['ping:user:alice']
+  serial    7319836ba079981bdc93c4b1f9a3...
+  key fp    aaae611bf6c7709afb581bf30b11fe7c...
+\end{lstlisting}
+\end{minipage}
+\caption{The four certificates of a chain in readable format, printed by \texttt{pki\_walkthrough.py}. The field \texttt{may} shows the operations permitted by KeyUsage.}
+\label{fig:certs}
+\end{figure*}
 
 \subsection{Root Fingerprint Pinning}
 \label{sec:pin}
@@ -894,6 +963,26 @@ for c, label in ((root, "Root"), (sub, "Sub-CA"),
     _check_validity(c, at, label)
 \end{lstlisting}
 
+Fig.~\ref{fig:check} shows the result for correct certificates and for certificates used for the wrong purpose or person.
+
+\begin{figure*}[!t]
+\begin{lstlisting}
+Expected OK:
+  [OK]       alice as sign <- certs/alice/sign.crt.pem
+  [OK]       alice as kem  <- certs/alice/kem.crt.pem
+  [OK]       bob   as sign <- certs/bob/sign.crt.pem
+  [OK]       bob   as kem  <- certs/bob/kem.crt.pem
+
+Expected REJECTED (wrong use or wrong person):
+  [REJECTED] alice as sign <- certs/alice/kem.crt.pem: wrong key type (user)
+  [REJECTED] alice as kem  <- certs/alice/sign.crt.pem: wrong key type (user)
+  [REJECTED] alice as sign <- certs/bob/sign.crt.pem: wrong subject: certificate is not for 'alice'
+  [REJECTED] alice as sign <- pki/sub.crt.pem: bad issuer: user certificate is not signed by its issuer
+\end{lstlisting}
+\caption{Verification of certificate chains with \texttt{pki\_walkthrough.py}.}
+\label{fig:check}
+\end{figure*}
+
 \subsection{Certificate Renewal}
 \label{sec:renewal}
 
@@ -903,7 +992,7 @@ User certificates are valid for one year. Once the certificate of a sender expir
 \section{Testing and Evaluation}
 \label{sec:testing}
 
-The implementation was evaluated by three means: unit tests, a verification of the complete workflow, and a demonstration that executes attacks against a working installation.
+The implementation was evaluated by three means: unit tests, a verification of the complete workflow, and a demonstration that executes attacks against a working installation. The tests and demonstrations are executed automatically on Windows, macOS and Linux. The interactions shown in this report were recorded in more than one installation; since each generates its own keys, the fingerprints of Listing~\ref{lst:rejected} and Figs.~\ref{fig:certs} and \ref{fig:check} differ from those of the screenshots.
 
 \subsection{Unit Tests}
 \label{sec:unit}
@@ -991,7 +1080,15 @@ Ping protects the confidentiality and the authenticity of messages. The followin
 \section{Conclusion}
 \label{sec:conclusion}
 
-This report has presented Ping, a messenger that fulfils all the requirements of the project with post-quantum algorithms. Users are authenticated by means of Scrypt and an HMAC verifier, private keys are sealed with AES-256-GCM, and messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65. Public keys are certified by a two-level PKI whose chain is verified against a pinned Root on every use. The 223 unit tests, the workflow verification and the ten simulated attacks indicate that the system operates as intended and that the attacks considered are rejected with an explicit reason.
+This report has presented Ping, a messenger in which all asymmetric cryptography is post-quantum. Users are authenticated by means of Scrypt and an HMAC verifier, private keys are sealed with AES-256-GCM, and messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65. Public keys are certified by a two-level PKI whose chain is verified against a pinned Root on every use. The 223 unit tests, the workflow verification and the ten simulated attacks indicate that the system operates as intended and that the attacks considered are rejected with an explicit reason.
+
+Three observations from the design apply beyond this application:
+
+\begin{itemize}
+  \item \textbf{Integration determines security.} The library provides each primitive in a few lines. The guarantees depend on what is included in the associated data, what is signed, in which order the checks are performed and which key serves each purpose.
+  \item \textbf{Trust must begin outside the system.} A valid signature proves which key signed, not who holds it. An earlier version of Ping accepted any well-formed sign-up request, so an attacker with access to the folder could have replaced a request and obtained a certificate in the name of another user. The request fingerprint was added to prevent this attack.
+  \item \textbf{A KEM is not a direct replacement for classical mechanisms.} An ML-KEM key cannot sign its own CSR, which required the binding of Section~\ref{sec:enrol}, and a modified ciphertext is not reported by decapsulation, which makes authenticated encryption indispensable.
+\end{itemize}
 
 % =========================================================================
 % References are numbered in order of first citation (IEEE style).
