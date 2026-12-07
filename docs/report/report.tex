@@ -75,8 +75,8 @@
   \toprule
   \textbf{Name} & \textbf{Surname} & \textbf{E-mail} \\
   \midrule
-  Diego   & Dorta  & \href{mailto:100600122@alumnos.uc3m.es}{100600122@alumnos.uc3m.es} \\
   Samarth & Bhatia & \href{mailto:100616912@alumnos.uc3m.es}{100616912@alumnos.uc3m.es} \\
+  Diego   & Dorta  & \href{mailto:100600122@alumnos.uc3m.es}{100600122@alumnos.uc3m.es} \\
   \bottomrule
 \end{tabular}
 \end{center}
@@ -86,7 +86,7 @@
 % =========================================================================
 \section{Code sharing option}
 
-The code is shared through a GitHub repository: \url{https://github.com/darthrevan030/ping-secure-messenger}. The repository is public, so it can be read without an invitation.
+The code is shared through the Google folder.
 
 The only runtime dependency is the \code{cryptography} library. With \code{uv} installed, \code{uv sync} prepares the environment and \code{uv run python -m ping} starts the application.
 
@@ -1198,7 +1198,7 @@ The following extensions are proposed:
 
 Ping fulfils all the requirements of the project with post-quantum algorithms. Users are authenticated by means of Scrypt and an HMAC verifier, private keys are sealed with AES-256-GCM, messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and public keys are certified by a two-level PKI. The 223 unit tests, the workflow verification and the ten simulated attacks indicate that the attacks considered are rejected with an explicit reason.
 
-\textbf{What we have learned.} \todoshort{[Draft: put this list and the next one in your own words]}
+\textbf{What we have learned.}
 \begin{itemize}
   \item The primitives are the easy part, since the library provides them in a few lines. Most of the security depends on how they are combined: what is included in the associated data, what is signed, in which order the checks are performed, and which key is used for each purpose.
   \item A valid signature proves which key signed, not who holds that key. A certificate chain only transfers trust, and that trust must begin outside the system, in our case with two fingerprints that people compare.
