@@ -652,7 +652,7 @@ We tested Ping in three ways: unit tests, a full flow check, and a demo that run
 \subsection{Unit tests}
 \label{sec:unit}
 
-There are 223 tests with pytest, in 17 files, one per module (\code{test_auth.py}, \code{test_keystore.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that every rejection case is rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. No test uses a fixed password: every run generates random ones. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 222 passed and 1 skipped.
+There are 223 tests with pytest, in 13 files (\code{test_keystore_auth.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that the rejection cases are rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. They also swap a sign-up request after the admin confirmed it and check that it is not approved. The passwords of the test users are random on every run. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 222 passed and 1 skipped.
 
 \begin{figure}[!t]
   \centering
@@ -664,12 +664,12 @@ There are 223 tests with pytest, in 17 files, one per module (\code{test_auth.py
 \subsection{Full flow check}
 \label{sec:flow}
 
-\code{scripts/flow_check.py} runs the whole program through the CLI, as a user would: create the PKI, sign up and approve three users, log in, send and read messages in both directions, renew a certificate and check that old messages still verify. It makes 64 checks and all of them pass (64/64).
+\code{scripts/flow_check.py} runs the whole program through the CLI, as a user would: create the PKI, sign up three users and approve two of them, log in, send and read messages in both directions, renew a certificate and check that old messages still verify. It makes 65 checks (64 on Windows, without the file permissions one) and all of them pass.
 
 \subsection{Attack demo}
 \label{sec:attacks}
 
-\code{scripts/tamper_demo.py} creates a real installation in a temporary folder (real Scrypt, users alice, bobby, carol and the attacker mallory) and runs ten attacks against it. An attack counts as stopped only if Ping raises the expected error. The script exits with code 1 if any attack gets through. Fig.~\ref{fig:tamper} shows the result.
+\code{scripts/tamper_demo.py} creates a real installation in a temporary folder (real Scrypt, users alice, bobby, carol and the attacker mallory) and runs ten attacks against it. For each one it prints the reason Ping gives for rejecting it. The script exits with code 1 if any attack gets through. Fig.~\ref{fig:tamper} shows the result.
 
 \begin{figure*}[!t]
   \centering
@@ -689,15 +689,15 @@ Each attack tests one part of the design (Table~\ref{tab:attacks}).
     \textbf{Attack} & \textbf{What stops it} & \textbf{Section} \\
     \midrule
     Flip a byte in a header & ML-DSA signature over the whole envelope & \ref{sec:ets} \\ \addlinespace[2pt]
-    Mallory signs as alice & Sender key must match alice's certificate & \ref{sec:reading} \\ \addlinespace[2pt]
+    Mallory signs as alice & The signature must verify with alice's certified key & \ref{sec:reading} \\ \addlinespace[2pt]
     Copy into another conversation & Sender and recipient are in the signed header & \ref{sec:reading} \\ \addlinespace[2pt]
     Rogue-CA certificate for bobby & Chain must reach our Sub-CA & \ref{sec:chain} \\ \addlinespace[2pt]
     Swap the Root file & Pinned Root fingerprint & \ref{sec:pin} \\ \addlinespace[2pt]
     Read after expiry & Validity checked on every use & \ref{sec:chain} \\ \addlinespace[2pt]
-    KEM certificate used to sign & Key type and KeyUsage per purpose & \ref{sec:chain} \\ \addlinespace[2pt]
+    KEM certificate used to sign & Key type per purpose (KeyUsage is a second barrier) & \ref{sec:chain} \\ \addlinespace[2pt]
     Wrong password & Scrypt + HMAC verifier & \ref{sec:auth} \\ \addlinespace[2pt]
     Flip a byte in a key file & AES-GCM tag & \ref{sec:sealed} \\ \addlinespace[2pt]
-    Copy bobby's key file over alice's & Owner in the AAD & \ref{sec:sealed} \\
+    Copy bobby's key file over alice's & It is encrypted under bobby's \code{K_file}, not alice's & \ref{sec:sealed} \\
     \bottomrule
   \end{tabularx}
 \end{table}
