@@ -1,0 +1,5 @@
+- NEVER classify changes inside `docs/` as `chore(dependencies)`, `build`, or `vendor`.
+- All `.tex`, `.bib`, `.cls`, `.sty`, and figure files in `docs/` are our project's LaTeX report synced from Overleaf.
+- Always prefix commits affecting `docs/` with `docs(report):`.
+- Read the added or modified `\section`, `\subsection`, prose, equations, or figure captions in `docs/` to summarize what part of the report was written or revised.
+- Ignore `\usepackage` declarations, preamble macros, or `.bib` metadata unless those are the only changes.
