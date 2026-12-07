@@ -157,74 +157,74 @@ The following threats are outside the scope of the design:
 \end{itemize}
 
 % =========================================================================
-\section{Algorithms}
+\section{Cryptographic Algorithms}
 \label{sec:algorithms}
 
-We use only the \code{cryptography} library (pyca, version 50)~\cite{pyca}, which already implements the post-quantum algorithms. We did not implement any algorithm ourselves: our work is how they are combined. Table~\ref{tab:library} lists the functions we use, and Table~\ref{tab:algorithms} the algorithms.
+The implementation relies exclusively on the \code{cryptography} library (pyca, version 50)~\cite{pyca}, which already provides the post-quantum algorithms. No cryptographic primitive was implemented as part of this project; the contribution lies in their secure integration. Table~\ref{tab:library} lists the library functions used, and Table~\ref{tab:algorithms} summarizes the selected algorithms.
 
 \begin{table*}[!t]
   \centering\footnotesize
-  \caption{What We Use from the Cryptography Library, and Why}
+  \caption{Functions Used from the Cryptography Library}
   \label{tab:library}
   \begin{tabularx}{\textwidth}{@{}>{\hsize=.55\hsize}L >{\hsize=1.56\hsize}L >{\hsize=.55\hsize}L >{\hsize=1.34\hsize}L@{}}
     \toprule
-    \textbf{What we need} & \textbf{Function in \code{cryptography}} & \textbf{Where} & \textbf{Why we did it this way} \\
+    \textbf{Requirement} & \textbf{Function} & \textbf{Module} & \textbf{Rationale} \\
     \midrule
-    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). For messages and the KEM binding we pass a \textbf{context} string, so a signature made for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
+    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). A \textbf{context} string is supplied for messages and the KEM binding, so that a signature produced for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
     \addlinespace
-    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It gives a fresh 32-byte shared secret for each copy of a message, which we then turn into an AES key. \\
+    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It provides a fresh 32-byte shared secret for each copy of a message, from which an AES key is derived. \\
     \addlinespace
-    Authenticated encryption & \code{AESGCM(key).encrypt(nonce, data, aad)}, \code{.decrypt(...)} & \code{keystore.py}, \code{messaging.py} & AES-GCM encrypts and authenticates at the same time and lets us add associated data (AAD). We did not use \code{Fernet} because it has no AAD and uses AES-CBC + HMAC inside. \\
+    Authenticated encryption & \code{AESGCM(key).encrypt(nonce, data, aad)}, \code{.decrypt(...)} & \code{keystore.py}, \code{messaging.py} & AES-GCM provides encryption and authentication in a single operation and supports associated data (AAD). \code{Fernet} was not selected because it does not support AAD and relies internally on AES-CBC and HMAC. \\
     \addlinespace
-    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{keystore.py} & Scrypt is slow and needs a lot of memory (128 MiB per guess), so guessing passwords with GPUs is expensive. PBKDF2 only costs time, not memory. \\
+    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{keystore.py} & Scrypt is computationally expensive and requires 128 MiB of memory per attempt, which makes password guessing on GPUs costly. PBKDF2 imposes a cost in time only, not in memory. \\
     \addlinespace
-    Key derivation & \code{HKDF(hashes.SHA256(), length=32, salt=None, info=label)} & \code{auth.py}, \code{messaging.py} & HKDF turns one secret into several independent keys, one per label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}), so no key is used for two jobs. \\
+    Key derivation & \code{HKDF(hashes.SHA256(), length=32, salt=None, info=label)} & \code{auth.py}, \code{messaging.py} & HKDF derives independent keys from a secret, each with its own label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}), so that no key serves two purposes. \\
     \addlinespace
-    Certificates & \code{x509.CertificateBuilder()}, \code{x509.CertificateSigningRequestBuilder()}, \code{builder.sign(key, None)} & \code{pki.py}, \code{ca.py} & We build real X.509 v3 certificates and CSRs. The algorithm is \code{None} because ML-DSA hashes the data internally. \\
+    Certificates & \code{x509.CertificateBuilder()}, \code{x509.CertificateSigningRequestBuilder()}, \code{builder.sign(key, None)} & \code{pki.py}, \code{ca.py} & Standard X.509 v3 certificates and CSRs are generated. The hash algorithm is \code{None} because ML-DSA hashes the data internally. \\
     \addlinespace
-    Checking certificates & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & These functions check each signature and the issuer name. Everything else (pin, dates, flags, key types, names) we check ourselves in \code{verify_chain}. \\
+    Certificate verification & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & These functions verify each signature and the issuer name. The remaining conditions (pin, validity, flags, key types and names) are verified in \code{verify_chain}. \\
     \addlinespace
-    Saving keys & \code{private_bytes(DER, PKCS8, NoEncryption())}, \code{public_bytes(DER, SubjectPublicKeyInfo)}, \code{load_der_private_key()} & \code{keystore.py}, \code{util.py} & The private key leaves the library unencrypted only to go straight into our AES-GCM container (Section~\ref{sec:sealed}). We did not use the library's own encrypted PEM because it is not authenticated. \\
+    Key storage & \code{private_bytes(DER, PKCS8, NoEncryption())}, \code{public_bytes(DER, SubjectPublicKeyInfo)}, \code{load_der_private_key()} & \code{keystore.py}, \code{util.py} & The private key is exported unencrypted only to be placed immediately in an AES-GCM container (Section~\ref{sec:sealed}). The encrypted PEM format of the library was not selected because it is not authenticated. \\
     \addlinespace
-    Errors & \code{InvalidSignature}, \code{InvalidTag} & everywhere & We catch these and turn them into a clear reason (\code{bad signature}, \code{decryption failed}, \dots{}) instead of crashing. \\
+    Error handling & \code{InvalidSignature}, \code{InvalidTag} & all modules & These exceptions are converted into an explicit reason, such as \code{bad signature} or \code{decryption failed}, instead of terminating the program. \\
     \bottomrule
   \end{tabularx}
 \end{table*}
 
-From the Python standard library we only use \code{os.urandom} (salts, nonces, message ids), \code{hashlib.sha256} (fingerprints and the plaintext commitment) and \code{hmac} (\code{hmac.digest} for the login verifier and \code{hmac.compare_digest} to compare it in constant time).
+Three modules of the Python standard library are also used for cryptographic purposes: \code{os.urandom} generates salts, nonces and message identifiers; \code{hashlib.sha256} computes fingerprints and the plaintext commitment; and \code{hmac} computes the login verifier (\code{hmac.digest}) and compares it in constant time (\code{hmac.compare_digest}).
 
-The primitives live in the \code{hazmat} part of the library, which is meant for people who combine the primitives themselves. We needed it because the simple recipes (like \code{Fernet}) do not support post-quantum algorithms or associated data.
+The primitives belong to the \code{hazmat} layer of the library, which is intended for developers who combine primitives directly. This layer was required because the high-level recipes, such as \code{Fernet}, support neither post-quantum algorithms nor associated data.
 
 \begin{table}[!t]
   \centering\footnotesize
-  \caption{Algorithms and Reasons}
+  \caption{Selected Algorithms}
   \label{tab:algorithms}
   \begin{tabularx}{\columnwidth}{@{}>{\hsize=.8\hsize}L >{\hsize=.95\hsize}L >{\hsize=1.25\hsize}L@{}}
     \toprule
-    \textbf{Role} & \textbf{Algorithm} & \textbf{Why} \\
+    \textbf{Role} & \textbf{Algorithm} & \textbf{Rationale} \\
     \midrule
-    Root CA signature & ML-DSA-87 (FIPS 204) & Highest security level, for the key that lives longest (10 years) and that everything depends on \\
+    Root CA signature & ML-DSA-87 (FIPS 204) & Highest security level, for the key with the longest lifetime (10 years), on which the entire system depends \\
     \addlinespace
-    Sub-CA and user signatures & ML-DSA-65 (FIPS 204) & NIST category 3, about the security of AES-192 \\
+    Sub-CA and user signatures & ML-DSA-65 (FIPS 204) & NIST category 3, comparable to AES-192 \\
     \addlinespace
-    Key encapsulation & ML-KEM-768 (FIPS 203) & NIST category 3, the level recommended for general use \\
+    Key encapsulation & ML-KEM-768 (FIPS 203) & NIST category 3, recommended for general use \\
     \addlinespace
-    Authenticated encryption & AES-256-GCM & Grover's algorithm only halves the key strength, leaving about 128 bits \\
+    Authenticated encryption & AES-256-GCM & Grover's algorithm halves the effective key strength, leaving approximately 128 bits \\
     \addlinespace
-    Password hashing & Scrypt ($n = 2^{17}$, $r = 8$, $p = 1$) & Memory-hard: each guess needs 128 MiB, so guessing on a GPU is slow \\
+    Password hashing & Scrypt ($n = 2^{17}$, $r = 8$, $p = 1$) & Memory-hard: each attempt requires 128 MiB, which limits guessing on GPUs \\
     \addlinespace
-    Key derivation, MAC, hash & HKDF-SHA256, HMAC-SHA256, SHA-256 & Standard, and every derived key gets its own label \\
+    Key derivation, MAC, hash & HKDF-SHA256, HMAC-SHA256, SHA-256 & Standard constructions; each derived key has its own label \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\textit{Why post-quantum.} Shor's algorithm would break RSA and elliptic curves (ECDH, Ed25519). For a messenger the key exchange is the most urgent part: messages recorded today could be decrypted once a quantum computer exists (``harvest now, decrypt later''). We also use post-quantum signatures, for consistency and because CA keys live for years. Symmetric algorithms only need longer keys, which is why we use AES-256 and not AES-128.
+\textit{Motivation for post-quantum cryptography.} Shor's algorithm would break RSA and elliptic curve schemes such as ECDH and Ed25519. In a messenger, key establishment is the most urgent component to protect, since messages recorded today could be decrypted once a sufficiently powerful quantum computer becomes available (\emph{harvest now, decrypt later}). Post-quantum signatures were also adopted, both for consistency and because CA keys remain in use for years. Symmetric algorithms only require longer keys, which justifies the use of AES-256 instead of AES-128.
 
-\textit{The cost is size.} An ML-DSA-65 public key is 1,952 bytes and a signature 3,309 bytes, against 32 and 64 for Ed25519. An ML-KEM-768 public key is 1,184 bytes and a ciphertext 1,088 bytes, against 32 and 32 for X25519. In speed, ML-KEM-768 is similar to X25519, while signing with ML-DSA-65 is slower than with Ed25519 (about 0.8~ms against 0.03~ms in \code{scripts/pqc_lab.py}). For a messenger like ours neither is a problem.
+\textit{Size and performance.} The principal cost of post-quantum algorithms is size. An ML-DSA-65 public key occupies 1,952 bytes and a signature 3,309 bytes, compared with 32 and 64 bytes for Ed25519. An ML-KEM-768 public key occupies 1,184 bytes and a ciphertext 1,088 bytes, compared with 32 bytes each for X25519. In terms of speed, ML-KEM-768 is comparable to X25519, whereas signing with ML-DSA-65 is slower than with Ed25519 (approximately 0.8~ms against 0.03~ms, measured with \code{scripts/pqc_lab.py}). Neither cost is significant for this application.
 
-\textit{Caveat.} ML-KEM and ML-DSA have had much less public analysis than the classical algorithms, so real systems often combine both (hybrid schemes). Ping is post-quantum only by choice; a hybrid X25519 + ML-KEM is a possible extension.
+\textit{Maturity.} ML-KEM and ML-DSA have received considerably less public analysis than classical algorithms, and practical deployments therefore often combine both in hybrid schemes. Ping is exclusively post-quantum by design; a hybrid construction is proposed as future work in Section~\ref{sec:extensions}.
 
-\textit{Domain separation.} Messages and the KEM binding are signed with the same key, so each one uses its own value of ML-DSA's \emph{context} parameter, and a signature made for one purpose is rejected for any other (Section~\ref{sec:domain}). In the same way, every derived key has its own HKDF label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}).
+\textit{Domain separation.} Messages and the KEM binding are signed with the same key. Each therefore uses a distinct value of the ML-DSA \emph{context} parameter, so that a signature produced for one purpose is rejected for any other (Section~\ref{sec:domain}). Similarly, each derived key is assigned its own HKDF label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}).
 
 % =========================================================================
 \section{User authentication}
