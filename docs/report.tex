@@ -399,15 +399,15 @@ Fig.~\ref{fig:send} shows the trace produced when a message is sent.
 \end{figure*}
 
 % =========================================================================
-\section{Digital signatures}
+\section{Digital Signatures}
 \label{sec:signatures}
 
-We use ML-DSA signatures in four places: the CA signs certificates (Section~\ref{sec:pki}), the user signs their CSR and the KEM binding when signing up (Section~\ref{sec:pki}), and the user signs every message. Here we explain the message signature.
+ML-DSA signatures are used in four contexts: the CA signs certificates; at sign-up, the user signs both the certificate signing request (CSR) and the KEM binding (Section~\ref{sec:pki}); and the sender signs every message. This section describes the signature of messages.
 
-\subsection{Encrypt-then-sign}
+\subsection{Encrypt-then-Sign}
 \label{sec:ets}
 
-Once both copies are encrypted, the sender signs the header together with both encrypted copies, with the context \code{ping/v1/envelope}:
+Once both copies have been encrypted, the sender signs the header together with the two encrypted copies, using the context \code{ping/v1/envelope} (Listing~\ref{lst:sign}).
 
 \Needspace{5\baselineskip}
 \begin{lstlisting}[language=Python, caption={Signing the envelope (\texttt{ping/messaging.py})}, label={lst:sign}]
@@ -416,42 +416,34 @@ sig = session.keys.sign_priv.sign(
 envelope = {"header": header, "to": to, "sig": util.b64e(sig)}
 \end{lstlisting}
 
-The signature covers the header and, for each reader, the KEM ciphertext, the nonce and the AES-GCM ciphertext. \code{util.canon} writes the JSON always in the same way (sorted keys, no spaces), so the signer and the reader sign and verify exactly the same bytes. This is the header of a message:
+The signature covers the header and, for each reader, the KEM ciphertext, the nonce and the AES-GCM ciphertext. The function \code{util.canon} serializes the JSON deterministically, with sorted keys and without whitespace, so that the signer and the reader process identical bytes. Fig.~\ref{fig:message} shows the file of the message sent in Fig.~\ref{fig:send}, with the header, the two encrypted copies and the signature.
 
-\Needspace{11\baselineskip}
-\begin{lstlisting}[caption={Header of a message}, label={lst:header}]
-"header": {
-  "v": 1, "msg_id": "44c62e433962e81232462e3951f24588", "seq": 0,
-  "sender": "alice", "recipient": "bobby", "ts": 1796474945,
-  "sender_sign_fp":
-   "e2c58a3e97751c6b28ae2edc2622aa22be8064bcda4054fc415f56842d8d51ee",
-  "sender_kem_fp":
-   "420225dca17ab72713bc0ca896f456901cd43e8cf2844ee6fc08943faeaa1c43",
-  "recipient_kem_fp":
-   "a6d0eae20ef8dd4ff3904990475ccb9672ab5e3198aa896a14816848faa51cfb",
-  "pt_commit": "m3QcBkZRmhm-MggGoMXgjva1MPw3uvOMn3UoCtR_GIY"
-}
-\end{lstlisting}
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.64\textwidth]{10_message-file}
+  \caption{File of the message sent by Alice to Bobby: signed header, one encrypted copy per reader, and signature. Long values are abbreviated.}
+  \label{fig:message}
+\end{figure*}
 
-We chose encrypt-then-sign because the reader can check the signature \textbf{before decrypting anything}. A changed or forged message is thrown away without touching the KEM key.
+The encrypt-then-sign order was selected because it allows the reader to verify the signature \textbf{before any decryption takes place}. A modified or forged message is discarded without using the KEM key.
 
-The known risk of this order is that an attacker removes Alice's signature and signs her ciphertext as their own. In Ping this fails. If Mallory leaves Alice as the sender, the signature does not verify with Alice's key. If she writes her own name, the header changes, and since the header is in the AAD and in the key derivation, the message no longer decrypts.
+A known risk of this order is that an attacker may remove the original signature and sign the ciphertext as their own. This attack fails in Ping. If the attacker, Mallory, preserves Alice as the sender, the signature does not verify under Alice's key. If Mallory inserts her own name, the header changes and, since the header is included in both the associated data and the key derivation, the message can no longer be decrypted.
 
-\subsection{Reading a message}
+\subsection{Message Verification}
 \label{sec:reading}
 
-The reader checks every message file on its own, in this order, and stops at the first failure (\code{ping/messaging.py}):
+The reader verifies each message file independently, in the following order, and stops at the first failure:
 
 \begin{enumerate}
-  \item \textbf{Schema:} the file is valid JSON, under 1 MB, and has all the required fields with the right types.
-  \item \textbf{Sender certificate:} \code{verify_chain} on the sender's signing certificate, and its key must match \code{sender_sign_fp} in the header.
-  \item \textbf{Signature}, before any decryption.
-  \item \textbf{Addressing:} the message is between me and this peer, and encrypted to my KEM key.
-  \item \textbf{Decryption:} ML-KEM decapsulation, HKDF and AES-GCM.
+  \item \textbf{Schema:} the file is valid JSON, does not exceed 1 MB, and contains all required fields with the correct types.
+  \item \textbf{Sender certificate:} \code{verify_chain} accepts the signing certificate of the sender, and its key matches the \code{sender_sign_fp} field of the header.
+  \item \textbf{Signature:} the signature is valid. This step precedes any decryption.
+  \item \textbf{Addressing:} the message belongs to the conversation between the reader and the selected peer, and is encrypted to the reader's KEM key.
+  \item \textbf{Decryption:} ML-KEM decapsulation, HKDF and AES-GCM decryption succeed.
   \item \textbf{Commitment:} the decrypted text matches \code{pt_commit}.
 \end{enumerate}
 
-A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reason>}, never as text, and it never hides the other messages. Table~\ref{tab:reasons} lists the reasons. Steps 2 and 3 are the verification of the signature:
+A message that fails any step is displayed as \warnsign~\code{REJECTED (<file>): <reason>}. Its text is never shown, and the remaining messages are unaffected. Table~\ref{tab:reasons} lists the possible reasons, and Listing~\ref{lst:verify} shows the implementation of steps 2 and 3.
 
 \Needspace{15\baselineskip}
 \begin{lstlisting}[language=Python, caption={Verifying the sender (\texttt{ping/messaging.py})}, label={lst:verify}]
@@ -476,34 +468,34 @@ except (InvalidSignature, ValueError):
 
 \begin{table}[!t]
   \centering\footnotesize
-  \caption{Reasons Shown When a Message Is Rejected}
+  \caption{Reasons for Rejecting a Message}
   \label{tab:reasons}
   \begin{tabularx}{\columnwidth}{@{}>{\hsize=1.15\hsize}L >{\hsize=.85\hsize}L@{}}
     \toprule
-    \textbf{What the attacker did} & \textbf{Reason shown} \\
+    \textbf{Action of the attacker} & \textbf{Displayed reason} \\
     \midrule
-    Broke the JSON, removed fields, file over 1 MB & \code{malformed} \\ \addlinespace[2pt]
-    Used a rogue CA, an expired or wrong-purpose certificate, another user's certificate, a swapped Root & \code{sender certificate invalid} \\ \addlinespace[2pt]
-    Signed with their own key under the sender's name & \code{sender key mismatch} or \code{bad signature} \\ \addlinespace[2pt]
-    Changed anything in the header, the copies or the signature & \code{bad signature} \\ \addlinespace[2pt]
-    Copied the message into another conversation & \code{wrong conversation} \\ \addlinespace[2pt]
-    Changed the ciphertext and signed it again (a dishonest sender) & \code{decryption failed} \\ \addlinespace[2pt]
-    Put different texts in the two copies (a dishonest sender) & \code{copies differ} \\
+    Invalid JSON, missing fields or a file larger than 1 MB & \code{malformed} \\ \addlinespace[2pt]
+    Rogue CA, expired certificate, incorrect purpose, certificate of another user or substituted Root & \code{sender certificate invalid} \\ \addlinespace[2pt]
+    Signature with the attacker's own key under the name of the sender & \code{sender key mismatch} or \code{bad signature} \\ \addlinespace[2pt]
+    Modification of the header, the copies or the signature & \code{bad signature} \\ \addlinespace[2pt]
+    Message copied into another conversation & \code{wrong conversation} \\ \addlinespace[2pt]
+    Ciphertext modified and signed again (dishonest sender) & \code{decryption failed} \\ \addlinespace[2pt]
+    Different texts in the two copies (dishonest sender) & \code{copies differ} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\subsection{Sequence numbers}
+\subsection{Sequence Numbers}
 \label{sec:seq}
 
-Each sender numbers their messages in each conversation (0, 1, 2, \dots{}) inside the signed header. The next number comes from a sealed counter in \code{users/<u>/seq/<peer>.json}, reserved before the message is written, so a failed send leaves a gap instead of reusing a number. When reading, a gap shows as \warnsign~\code{MISSING} and two different messages with the same number as \warnsign~\code{CONFLICT}.
+Each sender numbers the messages of each conversation consecutively, starting from zero, within the signed header. The next number is obtained from a sealed counter stored in \code{users/<u>/seq/<peer>.json} and is reserved before the message is written, so that a failed transmission results in a gap rather than in the reuse of a number. When a conversation is read, a gap is reported as \warnsign~\code{MISSING}, and two different messages with the same number are reported as \warnsign~\code{CONFLICT}.
 
-We cannot stop an attacker from deleting a message, but this way the reader usually notices. There are two limits. If the newest message is deleted, nothing shows until the sender's next one arrives. And if the attacker also deletes the sender's counter file, or restores an older copy of it, the number is used again and the gap never appears.
+Although this mechanism cannot prevent the deletion of a message, it allows the reader to detect it in most cases. Two limitations apply. First, the deletion of the most recent message remains undetected until the next message from the same sender arrives. Second, if the attacker also deletes the sender's counter file, or restores an earlier copy of it, the number is reused and no gap appears.
 
-\subsection{Domain separation}
+\subsection{Domain Separation}
 \label{sec:domain}
 
-A user's signing key signs three kinds of data: the CSR, the KEM binding and the messages. Messages use the context \code{ping/v1/envelope} and the binding uses \code{ping/v1/kem-bind}. CSRs and certificates use the empty context, as X.509 defines~\cite{rfc9881}. ML-DSA includes the context in what it signs, so a signature made for one purpose fails for any other: a binding can never pass as a message, and the other way round.
+The signing key of a user signs three types of data: the CSR, the KEM binding and the messages. Messages use the context \code{ping/v1/envelope}, whereas the binding uses \code{ping/v1/kem-bind}. CSRs and certificates use the empty context, as specified for X.509~\cite{rfc9881}. Since ML-DSA includes the context in the signed data, a signature produced for one purpose is invalid for any other. A binding can therefore never be accepted as a message, nor a message as a binding.
 
 % =========================================================================
 \section{Mini-PKI}
