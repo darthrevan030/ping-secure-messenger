@@ -627,60 +627,58 @@ for c, label in ((root, "Root"), (sub, "Sub-CA"),
 User certificates are valid for one year. Once the certificate of a sender expires, the messages of that sender are displayed as rejected until it is renewed. The command \code{ca renew <user>} issues new certificates for the \textbf{same} keys, so that earlier messages, whose headers contain the same key fingerprints, can be verified again. Before renewal, the command verifies that the current certificates were issued by this CA for that user, which prevents the certification of a key planted in the shared folder.
 
 % =========================================================================
-\section{Testing}
+\section{Testing and Evaluation}
 \label{sec:testing}
 
-We tested Ping in three ways: unit tests, a full flow check, and a demo that runs real attacks against a working installation.
+The implementation was evaluated by three means: unit tests, a verification of the complete workflow, and a demonstration that executes attacks against a working installation.
 
-\subsection{Unit tests}
+\subsection{Unit Tests}
 \label{sec:unit}
 
-There are 223 tests with pytest, in 13 files (\code{test_keystore_auth.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that the rejection cases are rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. They also swap a sign-up request after the admin confirmed it and check that it is not approved. The passwords of the test users are random on every run. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 222 passed and 1 skipped.
+The test suite comprises 223 tests, executed with \code{pytest} and distributed across 13 files (\code{test_keystore_auth.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py} and \code{test_cli.py}, among others). The tests verify both the correct operation of the system and the rejection of invalid inputs for the appropriate reason. For example, certificates with an incorrect KeyUsage, an incorrect key type, an expired validity period, a CA flag on a user certificate or the SAN of another user are constructed, and \code{verify_chain} is required to reject each of them. A further test replaces a sign-up request after the administrator has confirmed it, and verifies that the approval is refused. The passwords of the test users are generated randomly on each execution. To reduce execution time, the tests use less demanding Scrypt parameters; the parameters given in Section~\ref{sec:algorithms} are used everywhere else. On Windows, the test that verifies the 0600 file permissions is skipped, since that system does not support them. Fig.~\ref{fig:pytest} accordingly reports 222 tests passed and 1 skipped.
 
 \begin{figure}[!t]
   \centering
   \includegraphics[width=\columnwidth, viewport=0 0 1100 122, clip]{06_pytest}
-  \caption{The unit tests on Windows.}
+  \caption{Execution of the unit tests on Windows.}
   \label{fig:pytest}
 \end{figure}
 
-\subsection{Full flow check}
+\subsection{Workflow Verification}
 \label{sec:flow}
 
-\code{scripts/flow_check.py} runs the whole program through the CLI, as a user would: create the PKI, sign up three users and approve two of them, log in, send and read messages in both directions, renew a certificate and check that old messages still verify. It makes 65 checks (64 on Windows, without the file permissions one) and all of them pass.
+The script \code{scripts/flow_check.py} exercises the complete program through its command-line interface. It creates the PKI, registers three users and approves two of them, logs in, exchanges messages in both directions, renews a certificate and verifies that earlier messages remain valid. The script performs 65 checks, or 64 on Windows, where the verification of file permissions is omitted. All of them succeed.
 
-\subsection{Attack demo}
+\subsection{Attack Demonstration}
 \label{sec:attacks}
 
-\code{scripts/tamper_demo.py} creates a real installation in a temporary folder (real Scrypt, users alice, bobby, carol and the attacker mallory) and runs ten attacks against it. For each one it prints the reason Ping gives for rejecting it. The script exits with code 1 if any attack gets through. Fig.~\ref{fig:tamper} shows the result.
+The script \code{scripts/tamper_demo.py} creates an installation in a temporary folder, with the production Scrypt parameters and the users \code{alice}, \code{bobby}, \code{carol} and \code{mallory}, the last of whom acts as the attacker. It then executes ten attacks and prints the reason for which each one is rejected. The script terminates with exit code 1 if any attack succeeds. Fig.~\ref{fig:tamper} shows the result, and Table~\ref{tab:attacks} relates each attack to the mechanism that prevents it.
 
 \begin{figure*}[!t]
   \centering
   \includegraphics[width=.8\textwidth]{07_tamper-demo}
-  \caption{\texttt{tamper\_demo.py}: 10/10 attacks rejected.}
+  \caption{Output of \texttt{tamper\_demo.py}: all ten attacks are rejected.}
   \label{fig:tamper}
 \end{figure*}
 
-Each attack tests one part of the design (Table~\ref{tab:attacks}).
-
 \begin{table}[!t]
   \centering\footnotesize
-  \caption{What Stops Each Attack}
+  \caption{Attacks and Countermeasures}
   \label{tab:attacks}
   \begin{tabularx}{\columnwidth}{@{}>{\hsize=.95\hsize}L >{\hsize=1.05\hsize}L l@{}}
     \toprule
-    \textbf{Attack} & \textbf{What stops it} & \textbf{Section} \\
+    \textbf{Attack} & \textbf{Countermeasure} & \textbf{Section} \\
     \midrule
-    Flip a byte in a header & ML-DSA signature over the whole envelope & \ref{sec:ets} \\ \addlinespace[2pt]
-    Mallory signs as alice & The signature must verify with alice's certified key & \ref{sec:reading} \\ \addlinespace[2pt]
-    Copy into another conversation & Sender and recipient are in the signed header & \ref{sec:reading} \\ \addlinespace[2pt]
-    Rogue-CA certificate for bobby & Chain must reach our Sub-CA & \ref{sec:chain} \\ \addlinespace[2pt]
-    Swap the Root file & Pinned Root fingerprint & \ref{sec:pin} \\ \addlinespace[2pt]
-    Read after expiry & Validity checked on every use & \ref{sec:chain} \\ \addlinespace[2pt]
-    KEM certificate used to sign & Key type per purpose (KeyUsage is a second barrier) & \ref{sec:chain} \\ \addlinespace[2pt]
-    Wrong password & Scrypt + HMAC verifier & \ref{sec:auth} \\ \addlinespace[2pt]
-    Flip a byte in a key file & AES-GCM tag & \ref{sec:sealed} \\ \addlinespace[2pt]
-    Copy bobby's key file over alice's & It is encrypted under bobby's \code{K_file}, not alice's & \ref{sec:sealed} \\
+    Modified message header & ML-DSA signature over the whole envelope & \ref{sec:ets} \\ \addlinespace[2pt]
+    Forged sender & Signature verified with the certified key of the sender & \ref{sec:reading} \\ \addlinespace[2pt]
+    Message copied into another conversation & Sender and recipient included in the signed header & \ref{sec:reading} \\ \addlinespace[2pt]
+    KEM certificate issued by a rogue CA & Chain verified up to the legitimate Sub-CA & \ref{sec:chain} \\ \addlinespace[2pt]
+    Substituted Root certificate & Pinned Root fingerprint & \ref{sec:pin} \\ \addlinespace[2pt]
+    Expired certificates & Validity verified on every use & \ref{sec:chain} \\ \addlinespace[2pt]
+    KEM certificate used for signing & Key type per purpose, with KeyUsage as a second barrier & \ref{sec:chain} \\ \addlinespace[2pt]
+    Incorrect password & Scrypt and HMAC verifier & \ref{sec:auth} \\ \addlinespace[2pt]
+    Modified key file & AES-GCM tag & \ref{sec:sealed} \\ \addlinespace[2pt]
+    Key file replaced with that of another user & File encrypted under the \code{K_file} of the other user & \ref{sec:sealed} \\
     \bottomrule
   \end{tabularx}
 \end{table}
