@@ -89,7 +89,7 @@ There are two roles:
   \item \textbf{The users} sign up, wait for approval, log in and chat.
 \end{itemize}
 
-There is no server and no network. Every command reads and writes the shared folder (\code{--home}, by default \code{./ping_data}). This is why we treat anyone with access to that folder as a possible attacker, and why every file is sealed, signed or verified before we trust it.
+There is no server and no network. Every command reads and writes the shared folder (\code{--home}, by default \code{./ping_data}). This is why we treat anyone with access to that folder as a possible attacker: private keys and each user's state are encrypted, certificates, requests and messages are signed, and all of them are checked before we use them.
 
 \Needspace{8\baselineskip}
 \begin{lstlisting}[caption={Layout of the shared data folder}, label={lst:folder}]
