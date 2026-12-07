@@ -217,13 +217,13 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
     \toprule
     \textbf{Role} & \textbf{Algorithm} & \textbf{Rationale} \\
     \midrule
-    Root CA signature & ML-DSA-87 (FIPS 204) & Highest security level, for the key with the longest lifetime (10 years), on which the entire system depends \\
+    Root CA signature & ML-DSA-87 (FIPS 204) & Highest security level, for the key with the longest lifetime (10 years) \\
     \addlinespace
     Sub-CA and user signatures & ML-DSA-65 (FIPS 204) & NIST category 3, comparable to AES-192 \\
     \addlinespace
     Key encapsulation & ML-KEM-768 (FIPS 203) & NIST category 3, recommended for general use \\
     \addlinespace
-    Authenticated encryption & AES-256-GCM & Grover's algorithm halves the effective key strength, leaving approximately 128 bits \\
+    Authenticated encryption & AES-256-GCM & Approximately 128 bits of security against Grover's algorithm \\
     \addlinespace
     Password hashing & Scrypt ($n = 2^{17}$, $r = 8$, $p = 1$) & Memory-hard: each attempt requires 128 MiB, which limits guessing on GPUs \\
     \addlinespace
@@ -234,7 +234,7 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
 
 \textit{Motivation for post-quantum cryptography.} Shor's algorithm would break RSA and elliptic curve schemes such as ECDH and Ed25519. In a messenger, key establishment is the most urgent component to protect, since messages recorded today could be decrypted once a sufficiently powerful quantum computer becomes available (\emph{harvest now, decrypt later}). Post-quantum signatures were also adopted, both for consistency and because CA keys remain in use for years. Symmetric algorithms only require longer keys, which justifies the use of AES-256 instead of AES-128.
 
-\textit{Size and performance.} The principal cost of post-quantum algorithms is size. An ML-DSA-65 public key occupies 1,952 bytes and a signature 3,309 bytes, compared with 32 and 64 bytes for Ed25519. An ML-KEM-768 public key occupies 1,184 bytes and a ciphertext 1,088 bytes, compared with 32 bytes each for X25519. Table~\ref{tab:speed} shows the execution times measured with \code{scripts/pqc_lab.py} on two processors. ML-KEM-768 is comparable to X25519: encapsulation is faster on both processors, decapsulation is slower on the Intel processor and slightly faster on the Apple processor, and key generation is slower on both. Compared with Ed25519, ML-DSA-65 takes approximately 23 to 32 times as long to sign and 1.6 to 2.1 times as long to verify, although every operation completes in less than one millisecond. None of these costs is significant for this application.
+\textit{Size and performance.} The principal cost of post-quantum algorithms is size. An ML-DSA-65 public key occupies 1,952 bytes and a signature 3,309 bytes, compared with 32 and 64 bytes for Ed25519. An ML-KEM-768 public key occupies 1,184 bytes and a ciphertext 1,088 bytes, compared with 32 bytes each for X25519. Table~\ref{tab:speed} shows the execution times measured with \code{scripts/pqc_lab.py} on three processors. The selection covers three vendors and two instruction set architectures: x86-64 (Intel and AMD) and ARM64 (Apple). ML-KEM-768 is comparable to X25519: encapsulation is faster on all three processors, decapsulation is slower on Intel and AMD and slightly faster on Apple, and key generation is slower on all three. Compared with Ed25519, ML-DSA-65 takes approximately 23 to 33 times as long to sign and 1.6 to 2.1 times as long to verify. Every operation nevertheless completes in less than one millisecond.
 
 \begin{table}[H]
   \centering\footnotesize
@@ -243,23 +243,23 @@ The primitives belong to the \code{hazmat} layer of the library, which is intend
   \setlength{\tabcolsep}{4pt}
   \begin{tabular}{@{}llccc@{}}
     \toprule
-    \textbf{Algorithm} & \textbf{Operation} & \shortstack{\textbf{Intel Core}\\\textbf{i7-13620H}} & \shortstack{\textbf{Apple}\\\textbf{M5 Pro}} & \shortstack{\textcolor{red}{\textbf{PENDING:}}\\\textcolor{red}{\textbf{Diego's CPU}}} \\
+    \textbf{Algorithm} & \textbf{Operation} & \shortstack{\textbf{Intel Core}\\\textbf{i7-13620H}} & \shortstack{\textbf{Apple}\\\textbf{M5 Pro}} & \shortstack{\textbf{AMD Ryzen 7}\\\textbf{7800X3D}} \\
     \midrule
-    Ed25519    & Key generation & 0.026 & 0.013 & --- \\
-               & Signature      & 0.031 & 0.013 & --- \\
-               & Verification   & 0.075 & 0.033 & --- \\
+    Ed25519    & Key generation & 0.026 & 0.013 & 0.028 \\
+               & Signature      & 0.031 & 0.013 & 0.027 \\
+               & Verification   & 0.075 & 0.033 & 0.075 \\
     \addlinespace[3pt]
-    ML-DSA-65  & Key generation & 0.133 & 0.081 & --- \\
-               & Signature      & 0.699 & 0.412 & --- \\
-               & Verification   & 0.119 & 0.068 & --- \\
+    ML-DSA-65  & Key generation & 0.133 & 0.081 & 0.156 \\
+               & Signature      & 0.699 & 0.412 & 0.881 \\
+               & Verification   & 0.119 & 0.068 & 0.137 \\
     \midrule
-    X25519     & Key generation & 0.025 & 0.013 & --- \\
-               & Encapsulation* & 0.055 & 0.044 & --- \\
-               & Decapsulation* & 0.025 & 0.015 & --- \\
+    X25519     & Key generation & 0.025 & 0.013 & 0.026 \\
+               & Encapsulation* & 0.055 & 0.044 & 0.054 \\
+               & Decapsulation* & 0.025 & 0.015 & 0.025 \\
     \addlinespace[3pt]
-    ML-KEM-768 & Key generation & 0.113 & 0.038 & --- \\
-               & Encapsulation  & 0.030 & 0.009 & --- \\
-               & Decapsulation  & 0.049 & 0.013 & --- \\
+    ML-KEM-768 & Key generation & 0.113 & 0.038 & 0.131 \\
+               & Encapsulation  & 0.030 & 0.009 & 0.034 \\
+               & Decapsulation  & 0.049 & 0.013 & 0.051 \\
     \bottomrule
   \end{tabular}
 
@@ -304,7 +304,7 @@ Users authenticate with a username and a password of at least 12 characters. The
 
 The password is processed with Scrypt and a random 16-byte salt, and the result is divided by HKDF into two independent keys, as shown in Listing~\ref{lst:auth}.
 
-\Needspace{14\baselineskip}
+\Needspace{12\baselineskip}
 \begin{lstlisting}[language=Python, caption={Password hashing and the login verifier (\texttt{ping/auth.py})}, label={lst:auth}]
 SCRYPT = {"n": 2**17, "r": 8, "p": 1}
 
