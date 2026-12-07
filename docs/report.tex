@@ -684,41 +684,41 @@ The script \code{scripts/tamper_demo.py} creates an installation in a temporary 
 \end{table}
 
 % =========================================================================
-\section{Limitations and possible extensions}
+\section{Limitations and Future Work}
 \label{sec:limits}
 
 \subsection{Limitations}
 \label{sec:limitations}
 
-Ping protects the content of messages and who wrote them, but some things are out of its scope. We prefer to say them clearly:
+Ping protects the confidentiality and the authenticity of messages. The following limitations remain:
 
 \begin{itemize}
-  \item \textbf{The fingerprints depend on people.} If a user accepts the Root fingerprint, or the admin accepts a request fingerprint, without really comparing it, an attacker can get in at that moment.
-  \item \textbf{Metadata is visible.} Anyone who can read the shared folder sees who talks to whom, when, and roughly how long each message is (the header is signed but not encrypted, and the folder names show the conversation).
-  \item \textbf{No revocation.} There is no CRL or OCSP. If a user's key is stolen, the only protection is the one-year expiry; the admin cannot cancel a certificate earlier. With the Sub-CA key and its passphrase, an attacker could certify fake keys until the Sub-CA certificate expires.
-  \item \textbf{No forward secrecy.} Each message is encrypted to the reader's long-term ML-KEM key. If that key and the password are stolen later, old messages can be decrypted. Signal-style protocols avoid this with keys that change on every message, but that is much more complex.
-  \item \textbf{No proof of possession for the KEM key.} The binding proves that the owner of the ML-DSA key chose this ML-KEM key, not that they hold its private part. A user could only harm themselves with this (they would not be able to read their own messages).
-  \item \textbf{Deletion cannot be prevented.} An attacker with write access to the folder can delete messages. Sequence numbers make it visible in most cases (Section~\ref{sec:seq}), but they cannot bring the message back.
-  \item \textbf{Keys in memory.} Python does not let us reliably erase keys from memory, so \code{K_file} and the private keys stay in RAM until the program ends.
+  \item \textbf{Dependence on manual verification.} If a user accepts the Root fingerprint, or the administrator accepts a request fingerprint, without comparing it, an attacker can substitute the corresponding keys at that moment.
+  \item \textbf{Visible metadata.} Any party with read access to the shared folder can determine which users communicate, when, and the approximate length of each message, since the header is signed but not encrypted and the folder names identify the conversation.
+  \item \textbf{Absence of revocation.} Neither certificate revocation lists (CRL) nor the Online Certificate Status Protocol (OCSP) are supported. If the key of a user is stolen, the only protection is the one-year expiry, since the administrator cannot invalidate a certificate earlier. An attacker in possession of the Sub-CA key and its passphrase could certify fraudulent keys until the Sub-CA certificate expires.
+  \item \textbf{Absence of forward secrecy.} Each message is encrypted to the long-term ML-KEM key of the reader. If the key file and the password are later stolen, earlier messages can be decrypted. Protocols such as Signal avoid this limitation by changing keys with every message, at the cost of considerably greater complexity.
+  \item \textbf{Absence of proof of possession for the KEM key.} The binding proves that the holder of the ML-DSA key selected the ML-KEM key, but not that the holder possesses its private part. A user could only cause harm to themselves in this manner, as they would be unable to read their own messages.
+  \item \textbf{Message deletion.} An attacker with write access to the folder can delete messages. Sequence numbers reveal the deletion in most cases (Section~\ref{sec:seq}), but do not allow the message to be recovered.
+  \item \textbf{Keys in memory.} Python does not allow keys to be reliably erased from memory. \code{K_file} and the private keys may therefore remain in memory until the program terminates.
 \end{itemize}
 
-\subsection{Possible extensions}
+\subsection{Future Work}
 \label{sec:extensions}
 
 \begin{itemize}
-  \item \textbf{Hybrid KEM} (X25519 + ML-KEM-768), so that the messages stay safe even if a weakness is found in ML-KEM, which is still a young standard.
-  \item \textbf{Proof of possession for the KEM key:} the CA encapsulates a secret to the new key, and the user must return it decrypted before being approved.
-  \item \textbf{One-time invite codes:} the admin gives each new user a long random code and the Root fingerprint in private. Sign-up adds an HMAC of the request made with that code, and \code{ca approve} verifies it, so nobody has to compare fingerprints by eye. Something still has to travel outside the shared folder, but only once and before sign-up.
-  \item \textbf{Safety numbers:} two users compare a short code made from their key fingerprints, as in Signal, to check each other in person.
-  \item \textbf{Password change:} derive a new \code{K_file} and re-seal the files, without touching the keys or the certificates.
-  \item \textbf{Revocation list:} the Sub-CA signs a list of revoked user certificates, and the Root one for the Sub-CA, that \code{verify_chain} checks on every use.
+  \item \textbf{Hybrid key encapsulation:} the combination of X25519 and ML-KEM-768 would preserve the confidentiality of messages even if a weakness were discovered in ML-KEM, which remains a recent standard.
+  \item \textbf{Proof of possession for the KEM key:} the CA would encapsulate a secret to the new key, and the user would be required to return it in decrypted form before approval.
+  \item \textbf{One-time invitation codes:} the administrator would privately provide each new user with a long random code and the Root fingerprint. Sign-up would include an HMAC of the request computed with that code, which \code{ca approve} would verify, thereby eliminating the manual comparison of fingerprints. A value would still have to be exchanged outside the shared folder, but only once and before sign-up.
+  \item \textbf{Safety numbers:} two users would compare in person a short code derived from their key fingerprints, as in Signal.
+  \item \textbf{Password change:} a new \code{K_file} would be derived and the files sealed again, without modifying the keys or the certificates.
+  \item \textbf{Revocation lists:} the Sub-CA would sign a list of revoked user certificates, and the Root a list for the Sub-CA, which \code{verify_chain} would consult on every use.
 \end{itemize}
 
 % =========================================================================
 \section{Conclusion}
 \label{sec:conclusion}
 
-Ping covers all the parts of the project with post-quantum algorithms: password login with Scrypt and an HMAC verifier, sealed keys with AES-256-GCM, messages encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and a two-level PKI checked against a pinned Root on every use. The 223 tests, the flow check and the 10 attacks in the demo show that the normal use works and that the attacks we thought of are rejected with a clear reason.
+This report has presented Ping, a messenger that fulfils all the requirements of the project with post-quantum algorithms. Users are authenticated by means of Scrypt and an HMAC verifier, private keys are sealed with AES-256-GCM, and messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65. Public keys are certified by a two-level PKI whose chain is verified against a pinned Root on every use. The 223 unit tests, the workflow verification and the ten simulated attacks indicate that the system operates as intended and that the attacks considered are rejected with an explicit reason.
 
 % =========================================================================
 % References are numbered in order of first citation (IEEE style).
