@@ -423,7 +423,7 @@ sig = session.keys.sign_priv.sign(
 envelope = {"header": header, "to": to, "sig": util.b64e(sig)}
 \end{lstlisting}
 
-The signature covers everything written to disk except itself: the header and, for each reader, the KEM ciphertext, the nonce and the AES-GCM ciphertext. \code{util.canon} writes the JSON always in the same way (sorted keys, no spaces), so the signer and the reader sign and verify exactly the same bytes. This is the header of the message from Section~\ref{sec:aead}:
+The signature covers the header and, for each reader, the KEM ciphertext, the nonce and the AES-GCM ciphertext. \code{util.canon} writes the JSON always in the same way (sorted keys, no spaces), so the signer and the reader sign and verify exactly the same bytes. This is the header of a message:
 
 \Needspace{11\baselineskip}
 \begin{lstlisting}[caption={Header of a message}, label={lst:header}]
@@ -440,7 +440,9 @@ The signature covers everything written to disk except itself: the header and, f
 }
 \end{lstlisting}
 
-We chose encrypt-then-sign because the reader can check the signature \textbf{before decrypting anything}. A changed or forged message is thrown away without touching the KEM key, and nobody can strip Alice's signature and re-sign her ciphertext under their own name, because the header (signed) names both the sender and the recipient.
+We chose encrypt-then-sign because the reader can check the signature \textbf{before decrypting anything}. A changed or forged message is thrown away without touching the KEM key.
+
+The known risk of this order is that an attacker removes Alice's signature and signs her ciphertext as their own. In Ping this fails. If Mallory leaves Alice as the sender, the signature does not verify with Alice's key. If she writes her own name, the header changes, and since the header is in the AAD and in the key derivation, the message no longer decrypts.
 
 \subsection{Reading a message}
 \label{sec:reading}
@@ -448,7 +450,7 @@ We chose encrypt-then-sign because the reader can check the signature \textbf{be
 The reader checks every message file on its own, in this order, and stops at the first failure (\code{ping/messaging.py}):
 
 \begin{enumerate}
-  \item \textbf{Schema:} the file is valid JSON, under 1 MB, with exactly the expected fields and types.
+  \item \textbf{Schema:} the file is valid JSON, under 1 MB, and has all the required fields with the right types.
   \item \textbf{Sender certificate:} \code{verify_chain} on the sender's signing certificate, and its key must match \code{sender_sign_fp} in the header.
   \item \textbf{Signature}, before any decryption.
   \item \textbf{Addressing:} the message is between me and this peer, and encrypted to my KEM key.
@@ -456,7 +458,28 @@ The reader checks every message file on its own, in this order, and stops at the
   \item \textbf{Commitment:} the decrypted text matches \code{pt_commit}.
 \end{enumerate}
 
-A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reason>}, never as text, and it never hides the other messages. Table~\ref{tab:reasons} lists the reasons.
+A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reason>}, never as text, and it never hides the other messages. Table~\ref{tab:reasons} lists the reasons. Steps 2 and 3 are the verification of the signature:
+
+\Needspace{15\baselineskip}
+\begin{lstlisting}[language=Python, caption={Verifying the sender (\texttt{ping/messaging.py})}, label={lst:verify}]
+try:  # 2. sender certificate chain, then its key
+    cert = pki.load_cert(session.home, h["sender"], "sign")
+    pki.verify_chain(session.home, cert, "sign", h["sender"],
+                     session.pinned_root_fp, util.now())
+except (pki.ChainError, OSError, ValueError) as e:
+    raise Reject(f"sender certificate invalid: {e}") from None
+sender_pub = cert.public_key()
+if util.fingerprint(util.spki(sender_pub)) != h["sender_sign_fp"]:
+    raise Reject("sender key mismatch: "
+                 "header fingerprint differs from certificate")
+
+try:  # 3. signature, before anything is decrypted
+    sender_pub.verify(util.b64d(env["sig"]),
+                      util.canon({"header": h, "to": to}),
+                      CONTEXT_ENVELOPE)
+except (InvalidSignature, ValueError):
+    raise Reject("bad signature") from None
+\end{lstlisting}
 
 \begin{table}[!t]
   \centering\footnotesize
@@ -467,12 +490,12 @@ A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reas
     \textbf{What the attacker did} & \textbf{Reason shown} \\
     \midrule
     Broke the JSON, removed fields, file over 1 MB & \code{malformed} \\ \addlinespace[2pt]
-    Used a rogue CA, an expired or wrong-purpose certificate, a swapped Root & \code{sender certificate invalid} \\ \addlinespace[2pt]
-    Used a valid certificate of another user under the sender's name & \code{sender key mismatch} or \code{bad signature} \\ \addlinespace[2pt]
+    Used a rogue CA, an expired or wrong-purpose certificate, another user's certificate, a swapped Root & \code{sender certificate invalid} \\ \addlinespace[2pt]
+    Signed with their own key under the sender's name & \code{sender key mismatch} or \code{bad signature} \\ \addlinespace[2pt]
     Changed anything in the header, the copies or the signature & \code{bad signature} \\ \addlinespace[2pt]
     Copied the message into another conversation & \code{wrong conversation} \\ \addlinespace[2pt]
-    Changed the ciphertext and signed it again & \code{decryption failed} \\ \addlinespace[2pt]
-    Put different texts in the two copies & \code{copies differ} \\
+    Changed the ciphertext and signed it again (a dishonest sender) & \code{decryption failed} \\ \addlinespace[2pt]
+    Put different texts in the two copies (a dishonest sender) & \code{copies differ} \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -480,7 +503,9 @@ A message that fails a step is shown as \warnsign~\code{REJECTED (<file>): <reas
 \subsection{Sequence numbers}
 \label{sec:seq}
 
-Each sender numbers their messages in each conversation (0, 1, 2, \dots{}) inside the signed header. The next number comes from a sealed counter in \code{users/<u>/seq/<peer>.json}, reserved before the message is written, so a number is never reused. When reading, a gap shows as \warnsign~\code{MISSING} and two different messages with the same number as \warnsign~\code{CONFLICT}. We cannot stop an attacker from deleting a message, but this way the reader notices.
+Each sender numbers their messages in each conversation (0, 1, 2, \dots{}) inside the signed header. The next number comes from a sealed counter in \code{users/<u>/seq/<peer>.json}, reserved before the message is written, so a failed send leaves a gap instead of reusing a number. When reading, a gap shows as \warnsign~\code{MISSING} and two different messages with the same number as \warnsign~\code{CONFLICT}.
+
+We cannot stop an attacker from deleting a message, but this way the reader usually notices. There are two limits. If the newest message is deleted, nothing shows until the sender's next one arrives. And if the attacker also deletes the sender's counter file, or restores an older copy of it, the number is used again and the gap never appears.
 
 \subsection{Domain separation}
 \label{sec:domain}
