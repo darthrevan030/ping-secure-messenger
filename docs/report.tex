@@ -112,7 +112,7 @@ ping_data/
     \midrule
     \code{init-pki} & admin & Creates the Root CA and the Sub-CA, each key sealed under its own passphrase \\ \addlinespace[2pt]
     \code{ca list} & admin & Lists the sign-ups waiting for approval \\ \addlinespace[2pt]
-    \code{ca approve <user>} & admin & Checks the request and issues the user's two certificates \\ \addlinespace[2pt]
+    \code{ca approve <user>} & admin & Checks the request, asks the admin to confirm its fingerprint and issues the user's two certificates \\ \addlinespace[2pt]
     \code{ca renew <user>} & admin & Issues fresh certificates for the same keys \\ \addlinespace[2pt]
     \code{signup} & user & Creates the account, the keys and the certification request \\ \addlinespace[2pt]
     \code{login} & user & Opens the chat menu: \code{chats}, \code{open <peer>}, \code{fingerprints}, \code{logout} \\
@@ -138,10 +138,12 @@ Our attacker is anyone who can read and write the shared data folder: another us
 Against this attacker, Ping guarantees that:
 
 \begin{itemize}
-  \item nobody can read another user's messages or private keys;
-  \item nobody can forge a message, replace someone's public key or change a message without the reader rejecting it and saying why;
-  \item both people in a conversation always see the same text.
+  \item nobody can read another user's messages or private keys without that user's password;
+  \item nobody can forge a message, change one or replace someone's public key without it being detected;
+  \item if both people in a conversation can open a message, they both see the same text.
 \end{itemize}
+
+This relies on two checks that people make outside the folder: each user compares the Root fingerprint with the admin at sign-up, and the admin compares the request fingerprint with the user before approving them (Section~\ref{sec:pki}).
 
 The following is out of scope, and we say it openly:
 
