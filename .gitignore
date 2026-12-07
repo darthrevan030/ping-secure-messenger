@@ -14,3 +14,16 @@ ping_data/
 
 # OS / editor
 .DS_Store
+
+# latex
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.toc
+*.synctex.gz
+*.lof
+*.lot
