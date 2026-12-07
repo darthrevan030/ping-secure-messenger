@@ -291,7 +291,7 @@ Logged in as alice. Commands: chats, open <peer>, fingerprints, logout
 \section{Key management}
 \label{sec:keys}
 
-Every key has one purpose, and every private key is stored encrypted. No password, passphrase or key is ever written in the code or in the repository: passwords are typed at a hidden prompt, and the tests generate random ones on each run. Table~\ref{tab:keys} lists all the keys.
+Every key has one purpose, and every private key is stored encrypted. No real password, passphrase or key is written in the code or in the repository: passwords are typed at a hidden prompt, and the tests generate random ones for their users on each run. Table~\ref{tab:keys} lists all the keys.
 
 \begin{table*}[!t]
   \centering\footnotesize
@@ -322,9 +322,9 @@ The main decisions:
 
 \begin{itemize}
   \item \textbf{One key per purpose.} Each user has two key pairs: ML-DSA-65 to sign and ML-KEM-768 to receive. ML-KEM cannot sign anyway, and the certificates' KeyUsage makes sure a key is never used for the other job.
-  \item \textbf{The CA keys are separate and offline.} The Root and the Sub-CA have different passphrases (\code{init-pki} refuses equal ones). The Root key signs the Sub-CA certificate once and is never opened again. Only the admin commands open the Sub-CA key; no user process ever holds a CA key.
-  \item \textbf{Private keys are stored as PKCS\#8} (54 bytes for ML-DSA, 86 bytes for ML-KEM: only the seed) inside an AES-256-GCM container. Public keys only travel inside X.509 certificates.
-  \item \textbf{Safe file writing.} Key files are created with mode 0600 and never overwrite an existing file. Other files are written to a temporary file and then renamed, so a crash never leaves a half-written file.
+  \item \textbf{The CA keys are separate.} The Root and the Sub-CA have different passphrases (\code{init-pki} refuses equal ones). The Root key signs the Sub-CA certificate once and is never opened again. Only the admin commands open the Sub-CA key; no user session ever holds a CA key. Both keys are stored encrypted in \code{pki/}, so they are in the shared folder. In a real deployment the admin should move \code{root.key.json} to offline storage after \code{init-pki}; Ping keeps working without it.
+  \item \textbf{Private keys are stored as PKCS\#8} (54 bytes for ML-DSA, 86 bytes for ML-KEM: only the seed) inside an AES-256-GCM container. Public keys only travel inside X.509 certificates, except in the sign-up request.
+  \item \textbf{Safe file writing.} Key files are created with mode 0600. CA keys, requests and messages never overwrite an existing file, and sign-up refuses a username that already has a folder. Other files are written to a temporary file and then renamed, so a crash never leaves a half-written file.
 \end{itemize}
 
 We did not use the standard encrypted PEM format for private keys because it uses AES-CBC, which is not authenticated: a changed file could go unnoticed. Our container is explained in the next section.
