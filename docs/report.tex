@@ -716,7 +716,7 @@ Ping protects the content of messages and who wrote them, but some things are ou
   \item \textbf{No revocation.} There is no CRL or OCSP. If a user's key is stolen, the only protection is the one-year expiry; the admin cannot cancel a certificate earlier.
   \item \textbf{No forward secrecy.} Each message is encrypted to the reader's long-term ML-KEM key. If that key and the password are stolen later, old messages can be decrypted. Signal-style protocols avoid this with keys that change on every message, but that is much more complex.
   \item \textbf{No proof of possession for the KEM key.} The binding proves that the owner of the ML-DSA key chose this ML-KEM key, not that they hold its private part. A user could only harm themselves with this (they would not be able to read their own messages).
-  \item \textbf{Deletion cannot be prevented.} An attacker with write access to the folder can delete messages. Sequence numbers make it visible (\code{MISSING}), but they cannot bring the message back.
+  \item \textbf{Deletion cannot be prevented.} An attacker with write access to the folder can delete messages. Sequence numbers make it visible in most cases (Section~\ref{sec:seq}), but they cannot bring the message back.
   \item \textbf{Keys in memory.} Python does not let us reliably erase keys from memory, so \code{K_file} and the private keys stay in RAM until the program ends.
 \end{itemize}
 
@@ -728,7 +728,7 @@ Ping protects the content of messages and who wrote them, but some things are ou
   \item \textbf{Proof of possession for the KEM key:} the CA encapsulates a secret to the new key, and the user must return it decrypted before being approved.
   \item \textbf{Safety numbers:} two users compare a short code made from their key fingerprints, as in Signal, to check each other in person.
   \item \textbf{Password change:} derive a new \code{K_file} and re-seal the files, without touching the keys or the certificates.
-  \item \textbf{Revocation list:} the Sub-CA signs a list of revoked certificates that \code{verify_chain} checks on every use.
+  \item \textbf{Revocation list:} the Sub-CA signs a list of revoked user certificates, and the Root one for the Sub-CA, that \code{verify_chain} checks on every use.
 \end{itemize}
 
 % =========================================================================
