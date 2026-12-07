@@ -97,6 +97,14 @@ def build_request(user: str, sign_key, kem_public_key) -> dict: # Builds the req
             "ek": util.b64e(ek_der), "bind": util.b64e(bind)}
 
 
+def request_fingerprint(user: str, sign_pub_der: bytes, kem_pub_der: bytes) -> str: # One SHA-256 over the username and both public keys: what the user and the admin compare
+    """What the user reads to the admin before approval (out of band, like the Root fingerprint).
+    requests/ is in the shared folder, and a request only proves that whoever wrote it holds the
+    signing key, not who they are: anyone could replace alice's request with one for their own keys."""
+    return util.fingerprint(b"ping/v1/request" + util.canon({
+        "user": user, "sign_fp": util.fingerprint(sign_pub_der), "kem_fp": util.fingerprint(kem_pub_der)}))
+
+
 def list_pending(home) -> list[str]: # Gives a list of the remaining requests names, ignoring useless files (non-valid ones).
     """Names of requests waiting for approval (name check only; approve validates the rest)."""
     d = _requests_dir(home)
@@ -174,23 +182,27 @@ def _require_pki(home) -> None: # if Sub-CA key does not exist -> CAError("No PK
         raise CAError("no PKI here yet: run init-pki first")
 
 
-def check_approvable(home, user: str) -> dict: # Check everything before asking for the password: Existing PKI, a well-formed pending request, and no certificates yet for that name
-    """Everything approve() can check without the Sub-CA key: the PKI exists, a well-formed
-    request is pending and the name has no certificates yet. The CLI calls it before asking for
-    the passphrase. Returns the request."""
+def check_approvable(home, user: str): # Check everything before asking for the password: Existing PKI, a valid pending request (CSR, KEM key and binding), and no certificates yet for that name
+    """Everything approve() can check without the Sub-CA key: the PKI exists, a valid request is
+    pending and the name has no certificates yet. The CLI calls it before asking for the
+    passphrase. Returns (sign_pub, kem_pub, request fingerprint)."""
     _require_pki(home)
     req = _read_request(home, user)                 # validates the name before any path is built
     if pki.cert_dir(home, user).exists():
         raise CAError(f"{user!r} already has certificates")
-    return req
-
-
-def approve(home, user: str, sub_pass: str, now=None) -> None: # Checks request, opens Sub-CA and issues 2 certificates that are written at the same time: first in a temp-folder that
-    # then gets renamed so a user never ends up with only one of the two certificates
-    """Check the pending request and issue the user's sign and KEM certificates."""
-    req = check_approvable(home, user)
-    final = pki.cert_dir(home, user)
     sign_pub, kem_pub = _check_request(req, user)
+    return sign_pub, kem_pub, request_fingerprint(user, util.spki(sign_pub), util.spki(kem_pub))
+
+
+def approve(home, user: str, sub_pass: str, confirmed_fp: str, now=None) -> None: # Checks request, opens Sub-CA and issues 2 certificates that are written at the same time: first in a temp-folder that
+    # then gets renamed so a user never ends up with only one of the two certificates
+    """Check the pending request and issue the user's sign and KEM certificates. `confirmed_fp`
+    is the request fingerprint the admin confirmed with the user: only those keys are certified."""
+    # The file is read again here, so compare: it may have been swapped since the admin confirmed.
+    sign_pub, kem_pub, request_fp = check_approvable(home, user)
+    if request_fp != confirmed_fp:
+        raise CAError("the request does not match the confirmed fingerprint: refusing to approve")
+    final = pki.cert_dir(home, user)
 
     sub_key, sub_cert = open_ca_key(home, "sub", sub_pass)
     # The CA sets every field itself; nothing requested in the CSR is copied.

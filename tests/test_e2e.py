@@ -26,7 +26,7 @@ def signup(w, user):
 
 
 def approve(w, user):
-    code, s = run(w["home"], ["ca", "approve", user], [w["sub"]], trace=True)
+    code, s = run(w["home"], ["ca", "approve", user], [w["sub"]], ["y"], trace=True)
     assert code == 0, s.text
 
 

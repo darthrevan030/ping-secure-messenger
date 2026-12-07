@@ -38,9 +38,15 @@ def csr_pem(sk, cn, *extensions):
     return b.sign(sk, None).public_bytes(ser.Encoding.PEM).decode()
 
 
+def approve(home, name, sub_pass, now=None):
+    """Approve the request as it is on disk, like an admin whose fingerprint check matched."""
+    _, _, request_fp = ca.check_approvable(home["path"], name)
+    ca.approve(home["path"], name, sub_pass, request_fp, now=now)
+
+
 def refused(home, name, text):
     with pytest.raises(ca.CAError, match=text):
-        ca.approve(home["path"], name, home["sub_pass"])
+        approve(home, name, home["sub_pass"])
     assert not (home["path"] / "certs" / name).exists()
     assert (home["path"] / "requests" / f"{name}.json").exists()
 
@@ -82,7 +88,7 @@ def test_init_pki_rejects_short_or_equal_passphrases(tmp_path):
 def test_approve_issues_both_certs_that_verify(home):
     sk, dk = make_request(home, "alice")
     assert ca.list_pending(home["path"]) == ["alice"]
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     for purpose, key in (("sign", sk), ("kem", dk)):
         cert = pki.load_cert(home["path"], "alice", purpose)
         pki.verify_chain(home["path"], cert, purpose, "alice", home["pin"])
@@ -99,7 +105,7 @@ def test_approve_ignores_requested_extensions(home):
     req = ca.build_request("alice", sk, dk.public_key())
     req["csr"] = greedy
     util.create_exclusive(home["path"] / "requests" / "alice.json", json.dumps(req).encode())
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     cert = pki.load_cert(home["path"], "alice", "sign")
     assert cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca is False
     san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
@@ -142,11 +148,11 @@ def test_approve_refuses_csr_cn_mismatch(home):
 
 def test_approve_refuses_name_already_issued(home):
     make_request(home, "alice")
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     first = pki.load_cert(home["path"], "alice", "sign")
     make_request(home, "alice")
     with pytest.raises(ca.CAError, match="already has certificates"):
-        ca.approve(home["path"], "alice", home["sub_pass"])
+        approve(home, "alice", home["sub_pass"])
     assert pki.load_cert(home["path"], "alice", "sign") == first     # untouched
     assert (home["path"] / "requests" / "alice.json").exists()
 
@@ -154,13 +160,34 @@ def test_approve_refuses_name_already_issued(home):
 def test_approve_refuses_wrong_sub_passphrase(home):
     make_request(home, "alice")
     with pytest.raises(ca.CAError, match="wrong sub-CA passphrase"):
-        ca.approve(home["path"], "alice", home["root_pass"])
+        approve(home, "alice", home["root_pass"])
     assert not (home["path"] / "certs" / "alice").exists()
 
 
 def test_approve_refuses_missing_request(home):
     with pytest.raises(ca.CAError, match="no pending request"):
-        ca.approve(home["path"], "alice", home["sub_pass"])
+        approve(home, "alice", home["sub_pass"])
+
+
+def test_approve_refuses_a_request_swapped_after_the_admin_confirmed(home):
+    """requests/ is in the shared folder: mallory replaces alice's request with a valid one for
+    her own keys. Only the fingerprint the admin confirmed with alice tells them apart."""
+    make_request(home, "alice")
+    _, _, confirmed = ca.check_approvable(home["path"], "alice")
+    (home["path"] / "requests" / "alice.json").unlink()
+    make_request(home, "alice")                                # valid in every other way
+    with pytest.raises(ca.CAError, match="does not match the confirmed fingerprint"):
+        ca.approve(home["path"], "alice", home["sub_pass"], confirmed)
+    assert not (home["path"] / "certs" / "alice").exists()
+    approve(home, "alice", home["sub_pass"])                   # twin: confirming this one works
+
+
+def test_request_fingerprint_covers_the_name_and_both_keys():
+    base = ca.request_fingerprint("alice", b"sign", b"kem")
+    assert base == ca.request_fingerprint("alice", b"sign", b"kem")
+    others = [("bobby", b"sign", b"kem"), ("alice", b"other", b"kem"), ("alice", b"sign", b"other"),
+              ("alice", b"kem", b"sign")]
+    assert base not in {ca.request_fingerprint(*o) for o in others}
 
 
 def test_approve_refuses_kem_key_of_wrong_type(home):
@@ -193,10 +220,10 @@ def test_approve_is_all_or_nothing(home, monkeypatch):
 
     monkeypatch.setattr(util, "atomic_write", fail_on_kem)
     with pytest.raises(OSError):
-        ca.approve(home["path"], "alice", home["sub_pass"])
+        approve(home, "alice", home["sub_pass"])
     assert not (home["path"] / "certs" / "alice").exists()
     monkeypatch.setattr(util, "atomic_write", real)
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     assert (home["path"] / "certs" / "alice" / "kem.crt.pem").exists()
 
 
@@ -211,7 +238,7 @@ def test_list_pending_skips_bad_files(home):
 
 def test_every_path_argument_is_validated(home):
     with pytest.raises(ValueError):
-        ca.approve(home["path"], "../x", home["sub_pass"])
+        approve(home, "../x", home["sub_pass"])
     with pytest.raises(ValueError):
         ca.renew(home["path"], "Bob", home["sub_pass"])
 
@@ -221,7 +248,7 @@ def test_every_path_argument_is_validated(home):
 def test_renew_keeps_keys_and_extends_validity(home):
     long_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)
     make_request(home, "alice")
-    ca.approve(home["path"], "alice", home["sub_pass"], now=long_ago)
+    approve(home, "alice", home["sub_pass"], now=long_ago)
     old = pki.load_cert(home["path"], "alice", "sign")
     with pytest.raises(pki.ChainError, match="certificate expired"):
         pki.verify_chain(home["path"], old, "sign", "alice", home["pin"])
@@ -238,7 +265,7 @@ def test_renew_refuses_unknown_user_and_wrong_passphrase(home):
     with pytest.raises(ca.CAError, match="no certificates"):
         ca.renew(home["path"], "alice", home["sub_pass"])
     make_request(home, "alice")
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     with pytest.raises(ca.CAError, match="wrong sub-CA passphrase"):
         ca.renew(home["path"], "alice", home["root_pass"])
 
@@ -247,7 +274,7 @@ def test_renew_refuses_unknown_user_and_wrong_passphrase(home):
 def test_renew_refuses_certificates_it_did_not_issue_for_that_user(home, planted):
     """certs/ is in the shared folder: renewing must not re-certify a key someone put there."""
     make_request(home, "alice")
-    ca.approve(home["path"], "alice", home["sub_pass"])
+    approve(home, "alice", home["sub_pass"])
     sign = home["path"] / "certs" / "alice" / "sign.crt.pem"
     if planted == "rogue CA":
         rogue_key, rogue_cert = pki.create_sub(*pki.create_root())
@@ -255,7 +282,7 @@ def test_renew_refuses_certificates_it_did_not_issue_for_that_user(home, planted
         fake = pki.issue_user_cert(rogue_key, rogue_cert, "alice", attacker, "sign")
     else:
         make_request(home, "mallory")
-        ca.approve(home["path"], "mallory", home["sub_pass"])
+        approve(home, "mallory", home["sub_pass"])
         fake = pki.load_cert(home["path"], "mallory", "sign")
     sign.write_bytes(fake.public_bytes(ser.Encoding.PEM))
     kem_before = (home["path"] / "certs" / "alice" / "kem.crt.pem").read_bytes()

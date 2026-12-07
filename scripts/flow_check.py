@@ -70,6 +70,7 @@ class Flows:
         self.conv = self.home / "mail" / "alice__bobby"
         self.root_pp, self.sub_pp, self.pw = (secrets.token_urlsafe(16) for _ in range(3))
         self.root_fp = ""
+        self.request_fps: dict[str, str] = {}       # what each user gives the admin
         self.results: list[tuple[str, bool]] = []
 
     def check(self, name: str, ok: bool, detail: str = "", *, required: bool = False) -> None:
@@ -140,8 +141,9 @@ def section_signup(f: Flows) -> None:
         f.step(f"signup refuses {what}", ["signup"], lines, code=1, says=[says])
     f.check("a refused signup leaves no account behind", not (f.home / "users" / "alice").exists())
     for user in (*APPROVED, PENDING):
-        f.step(f"signup {user}", ["signup"], [user, pw, pw, "y"],
-               says=[f.root_fp, f"ca approve {user}"], required=True)
+        out = f.step(f"signup {user}", ["signup"], [user, pw, pw, "y"],
+                     says=[f.root_fp, f"ca approve {user}"], required=True)
+        f.request_fps[user] = out.strip().splitlines()[-2].strip()
     f.step("signup refuses a taken name", ["signup"], ["alice", pw, pw, "y"], code=1, says=["already taken"])
 
 
@@ -150,7 +152,8 @@ def section_ca(f: Flows) -> None:
     s = f.sub_pp
     f.step("ca list shows every pending sign-up", ["ca", "list"], says=[*APPROVED, PENDING])
     for what, args, lines, says in (
-        ("approve with a wrong passphrase", ["approve", "alice"], ["wrong-passphrase"], "wrong sub-CA passphrase"),
+        ("approve with a wrong passphrase", ["approve", "alice"], ["y", "wrong-passphrase"], "wrong sub-CA passphrase"),
+        ("approve with an unconfirmed request fingerprint", ["approve", "alice"], ["n"], "not confirmed"),
         ("approve ../x", ["approve", "../x"], [s], "invalid username"),
         ("approve without a request", ["approve", "nobody"], [s], "no pending request"),
         ("renew without certificates", ["renew", PENDING], [s], "no certificates"),
@@ -159,7 +162,8 @@ def section_ca(f: Flows) -> None:
     f.check("a refused approval keeps the request and issues nothing",
             (f.home / "requests/alice.json").exists() and not (f.home / "certs/alice").exists())
     for user in APPROVED:
-        f.step(f"ca approve {user}", ["ca", "approve", user], [s], says=["Approved"], required=True)
+        f.step(f"ca approve {user}", ["ca", "approve", user], ["y", s],
+               says=[f.request_fps[user], "Approved"], required=True)
     f.step("ca list then shows only the pending user", ["ca", "list"], says=[PENDING], never=APPROVED)
 
 
@@ -252,7 +256,7 @@ def section_renewal(f: Flows) -> None:
     f.init_pki("setup: the attacker's own installation", home=attacker, required=True)
     f.step("setup: the attacker signs up as bobby", ["signup"], ["bobby", f.pw, f.pw, "y"],
            home=attacker, required=True)
-    f.step("setup: the attacker approves it", ["ca", "approve", "bobby"], [f.sub_pp],
+    f.step("setup: the attacker approves it", ["ca", "approve", "bobby"], ["y", f.sub_pp],
            home=attacker, required=True)
     with contextlib.ExitStack() as stack:
         for purpose in ("sign", "kem"):
