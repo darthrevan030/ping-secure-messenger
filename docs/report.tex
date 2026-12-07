@@ -230,7 +230,7 @@ The primitives live in the \code{hazmat} part of the library, which is meant for
 \section{User authentication}
 \label{sec:auth}
 
-A user logs in with a username and a password of at least 12 characters. The password is never stored: we only store a salt and a \emph{verifier}, from which the password cannot be recovered.
+A user logs in with a username and a password of at least 12 characters. The password is never stored: we only store a salt and a \emph{verifier}. The only way to get the password from them is to guess it, and each guess costs one Scrypt.
 
 The password goes through Scrypt with a random 16-byte salt, and the result is split with HKDF into two independent keys (\code{ping/auth.py}):
 
@@ -264,10 +264,10 @@ The file \code{users/alice/account.json} only holds this:
 Why we did it this way:
 
 \begin{itemize}
-  \item \textbf{Scrypt} is memory-hard: each guess needs 128 MiB ($128 \cdot r \cdot n$ bytes), so an attacker with a stolen \code{account.json} cannot try millions of passwords per second on a GPU. The salt makes precomputed tables useless.
-  \item \textbf{Two keys from one password.} \code{K_auth} only proves the password and \code{K_file} only opens the user's encrypted files. So the stored verifier gives nothing that helps to open a key file. It also lets us tell a wrong password (the verifier fails) from a tampered file (the verifier passes but decryption fails).
+  \item \textbf{Scrypt} is memory-hard: each guess needs 128 MiB ($128 \cdot r \cdot n$ bytes), so an attacker with a copy of \code{account.json} cannot try millions of passwords per second on a GPU. The salt makes precomputed tables useless.
+  \item \textbf{Two keys from one password.} \code{K_auth} only proves the password and \code{K_file} only opens the user's encrypted files, and neither can be computed from the other. If an attacker replaces the verifier with one for their own password, they pass the password check but get a different \code{K_file}, so the key files still do not open. It also lets us tell a wrong password (the verifier fails) from a tampered file (the verifier passes but decryption fails).
   \item \textbf{Constant-time comparison} (\code{hmac.compare_digest}), so the time of the check does not leak how many bytes were right.
-  \item \textbf{Same error, same cost.} A wrong password and an unknown username both print \code{error: wrong username or password}. For an unknown user we still run one Scrypt with a dummy salt, so the response time does not reveal which usernames exist.
+  \item \textbf{Same error, same cost.} A wrong password and an unknown username both print \code{error: wrong username or password}. For an unknown user we still run one Scrypt with a dummy salt, so login does not reveal which usernames exist. In this version the folder names show them anyway, but it would matter with a server.
 \end{itemize}
 
 After the password, login also opens the sealed key files and checks the user's own certificates against their pinned Root (Section~\ref{sec:pki}). This is the login with \code{--trace}:
