@@ -727,6 +727,7 @@ Ping protects the content of messages and who wrote them, but some things are ou
 \begin{itemize}
   \item \textbf{Hybrid KEM} (X25519 + ML-KEM-768), so that the messages stay safe even if a weakness is found in ML-KEM, which is still a young standard.
   \item \textbf{Proof of possession for the KEM key:} the CA encapsulates a secret to the new key, and the user must return it decrypted before being approved.
+  \item \textbf{One-time invite codes:} the admin gives each new user a long random code and the Root fingerprint in private. Sign-up adds an HMAC of the request made with that code, and \code{ca approve} verifies it, so nobody has to compare fingerprints by eye. Something still has to travel outside the shared folder, but only once and before sign-up.
   \item \textbf{Safety numbers:} two users compare a short code made from their key fingerprints, as in Signal, to check each other in person.
   \item \textbf{Password change:} derive a new \code{K_file} and re-seal the files, without touching the keys or the certificates.
   \item \textbf{Revocation list:} the Sub-CA signs a list of revoked user certificates, and the Root one for the Sub-CA, that \code{verify_chain} checks on every use.
