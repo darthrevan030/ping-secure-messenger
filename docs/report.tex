@@ -523,7 +523,7 @@ Every public key in Ping is certified by our own two-level PKI: a Root CA signs 
   \includegraphics[width=.72\textwidth]{01_init-pki}\\[4pt]
   \includegraphics[width=.72\textwidth]{02_signup}\\[4pt]
   \includegraphics[width=.72\textwidth]{03_ca-approve}
-  \caption{From an empty folder to a certified user. Top: \texttt{init-pki} creates the Root CA and the Sub-CA. Middle: Alice signs up. Bottom: the admin approves Alice.}
+  \caption{From an empty folder to a certified user. Top: \texttt{init-pki} creates the Root CA and the Sub-CA. Middle: Alice signs up and gets her request fingerprint. Bottom: the admin confirms the request fingerprint and approves Alice.}
   \label{fig:enrol}
 \end{figure*}
 
@@ -538,7 +538,9 @@ At sign-up, the user writes a request \code{requests/<user>.json} with three thi
   \item a \textbf{binding}: a signature with the ML-DSA key over the username and the fingerprint of the ML-KEM key, with context \code{ping/v1/kem-bind}. An ML-KEM key cannot sign its own CSR, so the binding is what ties it to the same person.
 \end{itemize}
 
-Then \code{ca approve alice} checks the CSR signature, that the CSR names alice and holds an ML-DSA-65 key, that the KEM key is ML-KEM-768, the binding, and that alice has no certificates yet. All of this is checked before asking for the Sub-CA passphrase (Fig.~\ref{fig:enrol}, bottom).
+Then \code{ca approve alice} checks the CSR signature, that the CSR names alice and holds an ML-DSA-65 key, that the KEM key is ML-KEM-768, the binding, that alice has no certificates yet, and the \textbf{request fingerprint} (below). All of this is checked before asking for the Sub-CA passphrase (Fig.~\ref{fig:enrol}, bottom).
+
+\textit{Request fingerprint.} A valid request only proves that whoever wrote it holds the signing key, not that it is really alice. Since \code{requests/} is in the shared folder, an attacker could replace alice's request with one for their own keys, and the CA would certify the attacker's keys under alice's name. To stop this, sign-up prints a request fingerprint, SHA-256(\texttt{\textquotedbl ping/v1/request\textquotedbl} $\parallel$ username, signing key fingerprint, KEM key fingerprint), computed from the keys in memory and not from the file. Alice gives it to the admin in person. \code{ca approve} shows the fingerprint of the request on disk, the admin confirms that both match, and the approval reads the file again and refuses if it changed in between. It is the same idea as the Root pin in the other direction: the Root fingerprint lets the user trust the CA, and the request fingerprint lets the CA trust the user.
 
 \textit{The CA builds each certificate itself.} It ignores anything requested in the CSR and sets the subject, the SAN \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}). A user who asks to be a CA in their CSR still gets a normal user certificate. Both certificates are written to a temporary folder that is then renamed, so an approval is all or nothing.
 
@@ -580,11 +582,11 @@ We tested Ping in three ways: unit tests, a full flow check, and a demo that run
 \subsection{Unit tests}
 \label{sec:unit}
 
-There are 217 tests with pytest, in 17 files, one per module (\code{test_auth.py}, \code{test_keystore.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that every rejection case is rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. No test uses a fixed password: every run generates random ones. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 216 passed and 1 skipped.
+There are 223 tests with pytest, in 17 files, one per module (\code{test_auth.py}, \code{test_keystore.py}, \code{test_pki.py}, \code{test_ca.py}, \code{test_accounts.py}, \code{test_messaging.py}, \code{test_cli.py}, \dots{}). They check both that the normal path works and that every rejection case is rejected with the right reason. For example, they build certificates with the wrong KeyUsage, the wrong key type, an expired date, a CA flag on a user certificate or a SAN with another user's name, and check that \code{verify_chain} refuses each one. No test uses a fixed password: every run generates random ones. To keep the tests fast, they use a lighter Scrypt setting; the real one is used everywhere else. On Windows one test is skipped (the one that checks the 0600 file permissions, which Windows does not have), so Fig.~\ref{fig:pytest} shows 222 passed and 1 skipped.
 
 \begin{figure}[!t]
   \centering
-  \includegraphics[width=\columnwidth, viewport=0 0 1100 130, clip]{06_pytest}
+  \includegraphics[width=\columnwidth, viewport=0 0 1100 122, clip]{06_pytest}
   \caption{The unit tests on Windows.}
   \label{fig:pytest}
 \end{figure}
@@ -663,7 +665,7 @@ Ping protects the content of messages and who wrote them, but some things are ou
 \section{Conclusion}
 \label{sec:conclusion}
 
-Ping covers all the parts of the project with post-quantum algorithms: password login with Scrypt and an HMAC verifier, sealed keys with AES-256-GCM, messages encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and a two-level PKI checked against a pinned Root on every use. The 217 tests, the flow check and the 10 attacks in the demo show that the normal use works and that the attacks we thought of are rejected with a clear reason.
+Ping covers all the parts of the project with post-quantum algorithms: password login with Scrypt and an HMAC verifier, sealed keys with AES-256-GCM, messages encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and a two-level PKI checked against a pinned Root on every use. The 223 tests, the flow check and the 10 attacks in the demo show that the normal use works and that the attacks we thought of are rejected with a clear reason.
 
 % =========================================================================
 % References are numbered in order of first citation (IEEE style).
