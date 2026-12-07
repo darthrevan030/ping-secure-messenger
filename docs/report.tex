@@ -170,19 +170,19 @@ We use only the \code{cryptography} library (pyca, version 50)~\cite{pyca}, whic
     \toprule
     \textbf{What we need} & \textbf{Function in \code{cryptography}} & \textbf{Where} & \textbf{Why we did it this way} \\
     \midrule
-    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). We always pass a \textbf{context} string, so a signature made for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
+    Signatures & \code{mldsa.MLDSA87PrivateKey.generate()}, \code{mldsa.MLDSA65PrivateKey.generate()}, \code{.sign(data, context)}, \code{.verify(sig, data, context)} & \code{pki.py}, \code{ca.py}, \code{messaging.py} & ML-DSA is the NIST post-quantum signature standard (FIPS 204). For messages and the KEM binding we pass a \textbf{context} string, so a signature made for one purpose cannot be reused for another (Section~\ref{sec:domain}). \\
     \addlinespace
-    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It gives a fresh 32-byte shared secret per message, which we then turn into an AES key. \\
+    Key encapsulation & \code{mlkem.MLKEM768PrivateKey.generate()}, \code{.encapsulate()}, \code{.decapsulate(ct)} & \code{keystore.py}, \code{messaging.py} & ML-KEM is the NIST post-quantum KEM (FIPS 203). It gives a fresh 32-byte shared secret for each copy of a message, which we then turn into an AES key. \\
     \addlinespace
     Authenticated encryption & \code{AESGCM(key).encrypt(nonce, data, aad)}, \code{.decrypt(...)} & \code{keystore.py}, \code{messaging.py} & AES-GCM encrypts and authenticates at the same time and lets us add associated data (AAD). We did not use \code{Fernet} because it has no AAD and uses AES-CBC + HMAC inside. \\
     \addlinespace
-    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{ca.py} & Scrypt is slow and needs a lot of memory (128 MiB per guess), so guessing passwords with GPUs is expensive. PBKDF2 only costs time, not memory. \\
+    Password hashing & \code{Scrypt(salt, length=32, n=2**17, r=8, p=1).derive(pw)} & \code{auth.py}, \code{keystore.py} & Scrypt is slow and needs a lot of memory (128 MiB per guess), so guessing passwords with GPUs is expensive. PBKDF2 only costs time, not memory. \\
     \addlinespace
     Key derivation & \code{HKDF(hashes.SHA256(), length=32, salt=None, info=label)} & \code{auth.py}, \code{messaging.py} & HKDF turns one secret into several independent keys, one per label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}), so no key is used for two jobs. \\
     \addlinespace
     Certificates & \code{x509.CertificateBuilder()}, \code{x509.CertificateSigningRequestBuilder()}, \code{builder.sign(key, None)} & \code{pki.py}, \code{ca.py} & We build real X.509 v3 certificates and CSRs. The algorithm is \code{None} because ML-DSA hashes the data internally. \\
     \addlinespace
-    Checking certificates & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & The library checks each signature and the issuer name. Everything else (pin, dates, flags, key types, names) we check ourselves in \code{verify_chain}, because the library does not do it for us. \\
+    Checking certificates & \code{x509.load_pem_x509_certificate()}, \code{cert.verify_directly_issued_by(issuer)}, \code{csr.is_signature_valid} & \code{pki.py}, \code{ca.py} & These functions check each signature and the issuer name. Everything else (pin, dates, flags, key types, names) we check ourselves in \code{verify_chain}. \\
     \addlinespace
     Saving keys & \code{private_bytes(DER, PKCS8, NoEncryption())}, \code{public_bytes(DER, SubjectPublicKeyInfo)}, \code{load_der_private_key()} & \code{keystore.py}, \code{util.py} & The private key leaves the library unencrypted only to go straight into our AES-GCM container (Section~\ref{sec:sealed}). We did not use the library's own encrypted PEM because it is not authenticated. \\
     \addlinespace
@@ -193,7 +193,7 @@ We use only the \code{cryptography} library (pyca, version 50)~\cite{pyca}, whic
 
 From the Python standard library we only use \code{os.urandom} (salts, nonces, message ids), \code{hashlib.sha256} (fingerprints and the plaintext commitment) and \code{hmac} (\code{hmac.digest} for the login verifier and \code{hmac.compare_digest} to compare it in constant time).
 
-All of this lives in the \code{hazmat} part of the library, which is meant for people who combine the primitives themselves. We needed it because the simple recipes (like \code{Fernet}) do not support post-quantum algorithms or associated data.
+The primitives live in the \code{hazmat} part of the library, which is meant for people who combine the primitives themselves. We needed it because the simple recipes (like \code{Fernet}) do not support post-quantum algorithms or associated data.
 
 \begin{table}[!t]
   \centering\footnotesize
@@ -220,11 +220,11 @@ All of this lives in the \code{hazmat} part of the library, which is meant for p
 
 \textit{Why post-quantum.} Shor's algorithm would break RSA and elliptic curves (ECDH, Ed25519). For a messenger the key exchange is the most urgent part: messages recorded today could be decrypted once a quantum computer exists (``harvest now, decrypt later''). We also use post-quantum signatures, for consistency and because CA keys live for years. Symmetric algorithms only need longer keys, which is why we use AES-256 and not AES-128.
 
-\textit{The cost is size.} An ML-DSA-65 public key is 1,952 bytes and a signature 3,309 bytes, against 32 and 64 for Ed25519. An ML-KEM-768 public key is 1,184 bytes and a ciphertext 1,088 bytes, against 32 and 32 for X25519. Speed is similar. For a messenger like ours this is not a problem.
+\textit{The cost is size.} An ML-DSA-65 public key is 1,952 bytes and a signature 3,309 bytes, against 32 and 64 for Ed25519. An ML-KEM-768 public key is 1,184 bytes and a ciphertext 1,088 bytes, against 32 and 32 for X25519. In speed, ML-KEM-768 is similar to X25519, while signing with ML-DSA-65 is slower than with Ed25519 (about 0.8~ms against 0.03~ms in \code{scripts/pqc_lab.py}). For a messenger like ours neither is a problem.
 
 \textit{Caveat.} ML-KEM and ML-DSA have had much less public analysis than the classical algorithms, so real systems often combine both (hybrid schemes). Ping is post-quantum only by choice; a hybrid X25519 + ML-KEM is a possible extension.
 
-\textit{Domain separation.} Every signature uses ML-DSA's \emph{context} parameter (\code{ping/v1/envelope} for messages, \code{ping/v1/kem-bind} for the key binding), so a signature made for one purpose is rejected for any other. In the same way, every hash and key derivation starts with its own label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}, \dots{}).
+\textit{Domain separation.} Messages and the KEM binding are signed with the same key, so each one uses its own value of ML-DSA's \emph{context} parameter, and a signature made for one purpose is rejected for any other (Section~\ref{sec:domain}). In the same way, every derived key has its own HKDF label (\code{ping/auth}, \code{ping/keyfile}, \code{ping/v1/dem}).
 
 % =========================================================================
 \section{User authentication}
