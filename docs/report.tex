@@ -510,13 +510,13 @@ We cannot stop an attacker from deleting a message, but this way the reader usua
 \subsection{Domain separation}
 \label{sec:domain}
 
-The binding signed at sign-up uses another context, \code{ping/v1/kem-bind}. ML-DSA includes the context in what it signs, so a signature made for one purpose fails for any other: a binding can never pass as a message, and the other way round.
+A user's signing key signs three kinds of data: the CSR, the KEM binding and the messages. Messages use the context \code{ping/v1/envelope} and the binding uses \code{ping/v1/kem-bind}. CSRs and certificates use the empty context, as X.509 defines~\cite{rfc9881}. ML-DSA includes the context in what it signs, so a signature made for one purpose fails for any other: a binding can never pass as a message, and the other way round.
 
 % =========================================================================
 \section{Mini-PKI}
 \label{sec:pki}
 
-Every public key in Ping is certified by our own two-level PKI: a Root CA signs a Sub-CA, and the Sub-CA signs two certificates for each user (Fig.~\ref{fig:pki}). Before any public key is used, its whole chain is verified against the Root that the user pinned when signing up.
+Every public key in Ping is certified by our own two-level PKI: a Root CA signs a Sub-CA, and the Sub-CA signs two certificates for each user (Fig.~\ref{fig:pki}). Before another user's public key is used, its whole chain is verified against the Root that the reader pinned when signing up.
 
 \begin{figure}[!t]
   \centering
@@ -540,8 +540,8 @@ Every public key in Ping is certified by our own two-level PKI: a Root CA signs 
 \label{sec:who}
 
 \begin{itemize}
-  \item \textbf{The CA is an offline admin command} (\code{init-pki} and \code{ca ...}), never part of a user's process. Its two private keys are sealed in \code{pki/} under two different passphrases (Fig.~\ref{fig:enrol}, top).
-  \item \textbf{The Root} signs only its own certificate and the Sub-CA certificate, at \code{init-pki}. After that it is never used again. If the Sub-CA were stolen, the Root could create a new Sub-CA and the users would not need to change their pin.
+  \item \textbf{The CA is a separate admin command} (\code{init-pki} and \code{ca ...}), never part of a user's session. Its two private keys are sealed in \code{pki/} under two different passphrases (Fig.~\ref{fig:enrol}, top).
+  \item \textbf{The Root} signs only its own certificate and the Sub-CA certificate, at \code{init-pki}. After that it is never used again. Because it is kept apart, stealing the Sub-CA does not give the attacker the Root, and the Root could certify a new Sub-CA without the users changing their pin. This alone would not be enough to recover: the old Sub-CA certificate stays valid until it expires, so we would also need revocation, which Ping does not have (Section~\ref{sec:limitations}).
   \item \textbf{The Sub-CA} signs the users' certificates. Its \code{path length = 0} means it cannot create other CAs.
   \item \textbf{Two certificates per user}, one per key and purpose. KeyUsage allows exactly one action: \code{digitalSignature} for the ML-DSA key, \code{keyEncipherment} for the ML-KEM key.
 \end{itemize}
@@ -570,7 +570,30 @@ Then \code{ca approve alice} checks the CSR signature, that the CSR names alice 
 
 \textit{Request fingerprint.} A valid request only proves that whoever wrote it holds the signing key, not that it is really alice. Since \code{requests/} is in the shared folder, an attacker could replace alice's request with one for their own keys, and the CA would certify the attacker's keys under alice's name. To stop this, sign-up prints a request fingerprint, SHA-256(\texttt{\textquotedbl ping/v1/request\textquotedbl} $\parallel$ username, signing key fingerprint, KEM key fingerprint), computed from the keys in memory and not from the file. Alice gives it to the admin in person. \code{ca approve} shows the fingerprint of the request on disk, the admin confirms that both match, and the approval reads the file again and refuses if it changed in between. It is the same idea as the Root pin in the other direction: the Root fingerprint lets the user trust the CA, and the request fingerprint lets the CA trust the user.
 
-\textit{The CA builds each certificate itself.} It ignores anything requested in the CSR and sets the subject, the SAN \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}). A user who asks to be a CA in their CSR still gets a normal user certificate. Both certificates are written to a temporary folder that is then renamed, so an approval is all or nothing.
+\textit{The CA builds each certificate itself.} It ignores anything requested in the CSR and sets the subject, the SAN \code{ping:user:alice}, KeyUsage and BasicConstraints (\code{CA = false}). A user who asks to be a CA in their CSR still gets a normal user certificate. Both certificates are written to a temporary folder that is then renamed, so an approval is all or nothing. The same function builds the Root, Sub-CA and user certificates:
+
+\Needspace{17\baselineskip}
+\begin{lstlisting}[language=Python, caption={Building a certificate (\texttt{ping/pki.py})}, label={lst:build}]
+builder = (
+    x509.CertificateBuilder()
+    .subject_name(x509_name(subject))
+    .issuer_name(x509_name(issuer))
+    .public_key(public_key)
+    .serial_number(x509.random_serial_number())
+    .not_valid_before(now - CLOCK_SKEW)
+    .not_valid_after(now + datetime.timedelta(days=days))
+    .add_extension(x509.BasicConstraints(
+        ca=ca, path_length=path_length), critical=True)
+    .add_extension(key_usage, critical=True)
+)
+if san_user is not None:
+    builder = builder.add_extension(
+        x509.SubjectAlternativeName([
+            x509.UniformResourceIdentifier(
+                f"ping:user:{san_user}")]),
+        critical=False)
+return builder.sign(signer, None)
+\end{lstlisting}
 
 \subsection{The trust pin}
 \label{sec:pin}
@@ -582,7 +605,7 @@ This is what makes the PKI trustworthy. Checking signatures only proves that a c
 \subsection{\texttt{verify\_chain}, on every use}
 \label{sec:chain}
 
-\code{pki.verify_chain} runs every time a public key is used: before encrypting to someone, before checking a sender's signature, and at login on the user's own certificates. Nothing is cached as trusted. It checks, in this order:
+\code{pki.verify_chain} runs before encrypting to someone, before checking a sender's signature, and at login on the user's own certificates. Nothing is cached as trusted. It checks, in this order:
 
 \begin{enumerate}
   \item The Root fingerprint equals the user's pin.
@@ -590,16 +613,35 @@ This is what makes the PKI trustworthy. Checking signatures only proves that a c
   \item The validity period of all three certificates.
   \item Root and Sub-CA are CAs allowed to sign certificates, the Sub-CA has path length 0, and the user certificate is not a CA.
   \item The key types: ML-DSA-87 for the Root, ML-DSA-65 for the Sub-CA, and ML-DSA-65 or ML-KEM-768 for the user depending on the purpose.
-  \item KeyUsage matches the purpose exactly, so a KEM certificate can never be used to sign, and the other way round.
+  \item KeyUsage allows this purpose and not the other one, so a KEM certificate can never be used to sign, and the other way round.
   \item The CN and the SAN both name the expected user.
 \end{enumerate}
+
+Listing~\ref{lst:chain} shows the first three checks.
+
+\Needspace{13\baselineskip}
+\begin{lstlisting}[language=Python, caption={Start of \texttt{verify\_chain}, without the trace lines (\texttt{ping/pki.py})}, label={lst:chain}]
+# 1. Trust anchor
+if root_fingerprint(root) != pinned_root_fp:
+    raise ChainError("root fingerprint does not match pin")
+
+# 2. Each link
+_check_signed_by(root, root, "Root")
+_check_signed_by(sub, root, "Sub-CA")
+_check_signed_by(cert, sub, "user")
+
+# 3. Validity of all three
+for c, label in ((root, "Root"), (sub, "Sub-CA"),
+                 (cert, "user")):
+    _check_validity(c, at, label)
+\end{lstlisting}
 
 Any failure raises \code{ChainError} with the reason, for example \code{root fingerprint does not match pin} or \code{wrong subject: certificate is not for 'alice'}.
 
 \subsection{Renewal}
 \label{sec:renewal}
 
-User certificates last one year. \code{ca renew <user>} issues fresh certificates for the user's \textbf{same} keys, so old messages still verify (their headers carry the same key fingerprints). Before renewing, it checks that the current certificates were issued by our CA for that user, so a key planted in the shared folder is never certified.
+User certificates last one year. When a sender's certificate expires, their messages are shown as rejected until it is renewed. \code{ca renew <user>} issues fresh certificates for the user's \textbf{same} keys, so old messages verify again (their headers carry the same key fingerprints). Before renewing, it checks that the current certificates were issued by our CA for that user, so a key planted in the shared folder is never certified.
 
 % =========================================================================
 \section{Testing}
