@@ -238,6 +238,4 @@ def renew(home, user: str, sub_pass: str, now=None) -> None: # Issues new certif
     for purpose in pki.PURPOSES:                    # same keys, new validity window
         cert = pki.issue_user_cert(sub_key, sub_cert, user, old[purpose].public_key(), purpose, now)
         pki.write_pem(pki.cert_dir(home, user) / f"{purpose}.crt.pem", cert)
-git add ping/pki.py ping/ca.py
-git commit -m "docs: comment pki.py and ca.py"
-git push -u origin docs/diego-comments
+        
