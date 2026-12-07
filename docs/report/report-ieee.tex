@@ -695,7 +695,7 @@ The reader verifies each message file independently, in the following order, and
   \item \textbf{Commitment:} the decrypted text matches \code{pt_commit}.
 \end{enumerate}
 
-A message that fails any step is displayed as \warnsign~\code{REJECTED (<file>): <reason>}. Its text is never shown, and the remaining messages are unaffected. Table~\ref{tab:reasons} lists the possible reasons, and Listing~\ref{lst:verify} shows the implementation of steps 2 and 3.
+A message that fails any step is displayed as \warnsign~\code{REJECTED (<file>): <reason>}. Its text is never shown, and the remaining messages are unaffected. Listing~\ref{lst:verify} shows the implementation of steps 2 and 3, Listing~\ref{lst:rejected} the result of changing the time in the header of a stored message, and Table~\ref{tab:reasons} the possible reasons.
 
 \Needspace{15\baselineskip}
 \begin{lstlisting}[language=Python, caption={Verifying the sender (\texttt{ping/messaging.py})}, label={lst:verify}]
@@ -716,6 +716,15 @@ try:  # 3. signature, before anything is decrypted
                       CONTEXT_ENVELOPE)
 except (InvalidSignature, ValueError):
     raise Reject("bad signature") from None
+\end{lstlisting}
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[caption={Bobby opens a conversation after the header of the message has been modified}, label={lst:rejected}]
+bobby> open alice
+[trace] Root fingerprint == pinned ✔
+[trace] ML-DSA.Verify Root->Sub-CA->alice (sign) ✔
+--- conversation with alice ---
+⚠ REJECTED (af598dc1aac40c85b778a95978b54848.json): bad signature
 \end{lstlisting}
 
 \begin{table}[H]
