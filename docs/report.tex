@@ -67,7 +67,7 @@
 \maketitle
 
 \begin{abstract}
-Ping is a command-line messenger where several users share one data folder on one machine. Every message is encrypted and signed, and every public key is certified by a small certificate authority of our own. All the asymmetric cryptography is post-quantum: messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, private keys are sealed with AES-256-GCM under a key derived from the password with Scrypt, and a two-level PKI is checked against a pinned Root. This report describes the design and the reasons behind it, how we tested it, and what it does not protect against.
+This report presents Ping, a command-line messenger in which several users share a single data folder on one machine. Every message is encrypted and signed, and every public key is certified by a dedicated certificate authority. All asymmetric cryptography is post-quantum: messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, private keys are sealed with AES-256-GCM under a key derived from the user's password with Scrypt, and certificates are verified through a two-level public key infrastructure anchored in a pinned Root. We define the adversary model, justify the selection of algorithms, describe how the cryptographic mechanisms are integrated, and evaluate the implementation through automated tests and simulated attacks. The limitations of the design are also discussed.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -77,19 +77,19 @@ Cryptography, Post-Quantum Cryptography, ML-KEM, ML-DSA, Authenticated Encryptio
 \noindent\textit{\footnotesize Figures in and parts of this report were authored by AI.}
 
 % =========================================================================
-\section{The app}
+\section{System Overview}
 \label{sec:app}
 
-Ping is a command-line messenger where several users share one data folder on one machine. Every message is encrypted and signed, and every public key is certified by a small certificate authority of our own. All the asymmetric cryptography is NIST post-quantum (ML-DSA~\cite{fips204} and ML-KEM~\cite{fips203}) based.
+Ping is a command-line messenger in which several users share a single data folder on one machine. Every message is encrypted and signed, and every public key is certified by a dedicated certificate authority (CA). All asymmetric cryptography is based on the NIST post-quantum standards ML-DSA~\cite{fips204} and ML-KEM~\cite{fips203}.
 
-There are two roles:
+The system defines two roles:
 
 \begin{itemize}
-  \item \textbf{The CA administrator} creates the Root CA and the Sub-CA once, and then approves each new user.
-  \item \textbf{The users} sign up, wait for approval, log in and chat.
+  \item \textbf{CA administrator:} creates the Root CA and the Sub-CA once, and subsequently approves each new user.
+  \item \textbf{User:} signs up, waits for approval, logs in and exchanges messages.
 \end{itemize}
 
-There is no server and no network. Every command reads and writes the shared folder (\code{--home}, by default \code{./ping_data}). This is why we treat anyone with access to that folder as a possible attacker: private keys and each user's state are encrypted, certificates, requests and messages are signed, and all of them are checked before we use them.
+The system has neither a server nor a network component. Every command reads from and writes to the shared folder (\code{--home}, by default \code{./ping_data}), whose layout is shown in Listing~\ref{lst:folder}. Any party with access to this folder is therefore considered a potential attacker. Private keys and the state of each user are encrypted; certificates, requests and messages are signed; and all of them are verified before use.
 
 \Needspace{8\baselineskip}
 \begin{lstlisting}[caption={Layout of the shared data folder}, label={lst:folder}]
@@ -104,28 +104,28 @@ ping_data/
 
 \begin{table}[!t]
   \centering\footnotesize
-  \caption{The Commands of Ping}
+  \caption{Commands of Ping}
   \label{tab:commands}
   \begin{tabularx}{\columnwidth}{@{}l l L@{}}
     \toprule
-    \textbf{Command} & \textbf{Who} & \textbf{What it does} \\
+    \textbf{Command} & \textbf{Who} & \textbf{Description} \\
     \midrule
     \code{init-pki} & admin & Creates the Root CA and the Sub-CA, each key sealed under its own passphrase \\ \addlinespace[2pt]
-    \code{ca list} & admin & Lists the sign-ups waiting for approval \\ \addlinespace[2pt]
-    \code{ca approve <user>} & admin & Checks the request, asks the admin to confirm its fingerprint and issues the user's two certificates \\ \addlinespace[2pt]
-    \code{ca renew <user>} & admin & Issues fresh certificates for the same keys \\ \addlinespace[2pt]
+    \code{ca list} & admin & Lists the sign-up requests pending approval \\ \addlinespace[2pt]
+    \code{ca approve <user>} & admin & Verifies the request, requires confirmation of its fingerprint and issues the two certificates of the user \\ \addlinespace[2pt]
+    \code{ca renew <user>} & admin & Issues new certificates for the same keys \\ \addlinespace[2pt]
     \code{signup} & user & Creates the account, the keys and the certification request \\ \addlinespace[2pt]
-    \code{login} & user & Opens the chat menu: \code{chats}, \code{open <peer>}, \code{fingerprints}, \code{logout} \\
+    \code{login} & user & Opens the messaging menu: \code{chats}, \code{open <peer>}, \code{fingerprints}, \code{logout} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-Table~\ref{tab:commands} lists the commands. Adding \code{--trace} before a command prints every cryptographic step with the algorithm and the sizes, but never any key or password. Running \code{python -m ping} with no command opens an interactive session with the same commands. Fig.~\ref{fig:read} shows a session with \code{--trace}.
+Table~\ref{tab:commands} lists the available commands. The \code{--trace} option, placed before a command, prints every cryptographic step together with its algorithm and sizes, without revealing any key or password. Executing \code{python -m ping} without a command opens an interactive session that accepts the same commands. Fig.~\ref{fig:read} shows a session with tracing enabled.
 
 \begin{figure*}[!t]
   \centering
   \includegraphics[width=.72\textwidth]{05_bobby-read}
-  \caption{Bobby logs in and reads Alice's message.}
+  \caption{Bobby logs in and reads the message sent by Alice.}
   \label{fig:read}
 \end{figure*}
 
