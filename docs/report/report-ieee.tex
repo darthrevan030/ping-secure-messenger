@@ -603,7 +603,7 @@ Since the metadata forms part of the associated data, any modification to the ow
 \subsection{Message Encryption (KEM-DEM)}
 \label{sec:messages}
 
-Each message is encrypted separately for each reader, namely the recipient and the sender, who retains access to the conversation history. For each reader $R$, a fresh secret is encapsulated to the ML-KEM-768 key of $R$, an AES key is derived from it with HKDF, and the message is encrypted with AES-256-GCM (Listing~\ref{lst:send}).
+Each message is encrypted separately for each reader, namely the recipient and the sender, who retains access to the conversation history. For each reader $R$, a fresh secret is encapsulated to the ML-KEM-768 key of $R$, an AES key is derived from it with HKDF, and the message is encrypted with AES-256-GCM (Listing~\ref{lst:send}). The reader performs the inverse operations (Listing~\ref{lst:open}). The sender therefore requires only the certificate of the recipient, and no previously shared secret.
 
 \Needspace{8\baselineskip}
 \begin{lstlisting}[language=Python, caption={Encrypting one copy per reader (\texttt{ping/messaging.py})}, label={lst:send}]
@@ -614,6 +614,28 @@ for reader, ek in ((peer, peer_ek),
     nonce = os.urandom(12)
     aad = util.canon({"header": header, "r": reader})
     ctext = AESGCM(key).encrypt(nonce, pt_salt + plaintext, aad)
+\end{lstlisting}
+
+\Needspace{20\baselineskip}
+\begin{lstlisting}[language=Python, caption={Key derivation and decryption (\texttt{ping/messaging.py})}, label={lst:open}]
+def _dem_key(shared: bytes, kem_ct: bytes,
+             ek_der: bytes, header: dict) -> bytes:
+    info = (
+        b"ping/v1/dem" + kem_ct
+        + hashlib.sha256(ek_der).digest()
+        + hashlib.sha256(util.canon(header)).digest()
+    )
+    return HKDF(algorithm=hashes.SHA256(), length=32,
+                salt=None, info=info).derive(shared)
+
+# Reader
+kem_ct = util.b64d(to[me]["kem_ct"])
+shared = session.keys.kem_priv.decapsulate(kem_ct)
+key = _dem_key(shared, kem_ct, session.keys.kem_pub_der, h)
+opened = AESGCM(key).decrypt(
+    util.b64d(to[me]["nonce"]), util.b64d(to[me]["ctext"]),
+    util.canon({"header": h, "r": me}),
+)
 \end{lstlisting}
 
 The following aspects are relevant to the security of this construction:
