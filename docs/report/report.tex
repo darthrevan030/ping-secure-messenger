@@ -28,10 +28,6 @@
 \setlength{\intextsep}{8pt plus 2pt}
 \captionsetup{skip=5pt}
 
-% Yellow marker for what is still to be filled in. Search for \todo before submitting.
-\newcommand{\todo}[1]{\colorbox{yellow}{\parbox[t]{\dimexpr\linewidth-2\fboxsep}{\strut#1\strut}}}
-\newcommand{\todoshort}[1]{\colorbox{yellow}{#1}}
-
 % Inline code: _ and other symbols need no escaping, and long names can break.
 \DeclareUrlCommand\code{\urlstyle{tt}}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
@@ -532,7 +528,7 @@ Table~\ref{tab:symkeys} lists the symmetric keys. All of them are derived when t
 }
 \end{lstlisting}
 
-\textbf{Access.} Only a person who knows the password can derive \code{K_auth} and \code{K_file}, and only the administrator can derive the CA sealing keys. Passwords and passphrases are typed at a hidden prompt and are never accepted as command arguments. No password, passphrase or key is present in the source code or the repository.
+\textbf{Access.} Only a person who knows the password can derive \code{K_auth} and \code{K_file}, and only the administrator can derive the CA sealing keys. Passwords and passphrases are typed at a hidden prompt and are never accepted as command arguments. No password, passphrase or key is present in the source code.
 
 \textbf{Rotation.} Message keys change with every message and with every reader, so no rotation is necessary. The keys derived from a password remain constant while the password does, and the current version does not support changing it. This extension would only require sealing the files again under a new \code{K_file} (Section~\ref{sec:limits}).
 
@@ -849,7 +845,7 @@ Certificates are issued by a two-level mini-PKI. A Root CA signs a Sub-CA, which
 \subsubsection{Deployment of the mini-PKI}
 \label{sec:deploy}
 
-The PKI is implemented in Python with the X.509 support of the \code{cryptography} library, in the modules \code{pki.py} and \code{ca.py}, and is included in the repository. The administrator deploys it with a single command, \code{init-pki} (Fig.~\ref{fig:init}), which creates both CAs, seals their private keys and writes their certificates (Listing~\ref{lst:init}). The CA is operated through separate commands and never forms part of a user session.
+The PKI is implemented in Python with the X.509 support of the \code{cryptography} library, in the modules \code{pki.py} and \code{ca.py}, and is included in the submitted code. The administrator deploys it with a single command, \code{init-pki} (Fig.~\ref{fig:init}), which creates both CAs, seals their private keys and writes their certificates (Listing~\ref{lst:init}). The CA is operated through separate commands and never forms part of a user session.
 
 \Needspace{9\baselineskip}
 \begin{lstlisting}[style=py, caption={Creation of the PKI (\texttt{init\_pki} in \texttt{ping/ca.py})}, label={lst:init}]
@@ -1193,14 +1189,12 @@ The following extensions are proposed:
 \section{Conclusions}
 \label{sec:conclusion}
 
-% DRAFT: this section must say what YOU learned, enjoyed and suffered. The technical points below
-% come from the code and its history. Rewrite them in your own words and fill in the yellow boxes.
-
 Ping fulfils all the requirements of the project with post-quantum algorithms. Users are authenticated by means of Scrypt and an HMAC verifier, private keys are sealed with AES-256-GCM, messages are encrypted with ML-KEM-768 and AES-256-GCM and signed with ML-DSA-65, and public keys are certified by a two-level PKI. The 223 unit tests, the workflow verification and the ten simulated attacks indicate that the attacks considered are rejected with an explicit reason.
 
 \textbf{What we have learned.}
 \begin{itemize}
-  \item The primitives are the easy part, since the library provides them in a few lines. Most of the security depends on how they are combined: what is included in the associated data, what is signed, in which order the checks are performed, and which key is used for each purpose.
+  \item Security must be considered from the planning and the software architecture onwards, not added as an afterthought. The request fingerprint illustrates this point: it was added late, and it required changes to the sign-up, the approval, the command line and their tests.
+  \item The implementation matters much more than knowing the theory of the security principles, which only protect the data if they are applied properly. The library provides each primitive in a few lines, but the security depends on how they are combined: what is included in the associated data, what is signed, in which order the checks are performed, and which key is used for each purpose.
   \item A valid signature proves which key signed, not who holds that key. A certificate chain only transfers trust, and that trust must begin outside the system, in our case with two fingerprints that people compare.
   \item Encryption without authentication is not sufficient. ML-KEM illustrates this clearly: a modified ciphertext does not produce an error, and only the GCM tag reveals the modification.
 \end{itemize}
@@ -1212,9 +1206,11 @@ Ping fulfils all the requirements of the project with post-quantum algorithms. U
   \item \textbf{Operation on several systems.} Windows, macOS and Linux differ in their default text encoding, permitted file names and file permissions. The tests are therefore executed automatically on all three.
 \end{itemize}
 
-\todo{\textbf{[Write this yourselves]} What we enjoyed most, and what we suffered most.}
+\textbf{What we enjoyed most.} We enjoyed designing the architecture of the highly secure messaging application that we would like to have ourselves, even though it is not as fully featured as other applications.
 
-\todo{\textbf{[Write this yourselves]} Whether developing the app helped us to understand the topics of the course better, and which ones (for example, PKI chains, hybrid encryption, or MACs compared with signatures).}
+\textbf{What we suffered most.} The hardest part was thinking through the data flows: where and when each piece of data has to be encrypted and decrypted, and who needs access to which data, in which way and at what moment.
+
+\textbf{Understanding of the course topics.} Developing the app helped us to understand the practical side of much of the PKI content covered in class, as well as RSA and key exchange. Ping uses ML-DSA and ML-KEM instead, which are applied differently and rely on different mathematics, but the same principles apply: a private key signs and the certified public key verifies, and two parties establish a shared secret that then protects the data with symmetric encryption.
 
 
 % =========================================================================
