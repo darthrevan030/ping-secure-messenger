@@ -92,7 +92,7 @@ def _cmd_init_pki(args, getpass, input_fn, out) -> int: # Asks for the Root and 
     return 0
 
 
-def _cmd_ca(args, getpass, input_fn, out) -> int: # Runs ca list / approve / renew, checking everything it can before asking for the Sub-CA passphrase
+def _cmd_ca(args, getpass, input_fn, out) -> int: # Runs ca list / approve / renew, checking everything it can (and confirming the request fingerprint) before asking for the Sub-CA passphrase
     if args.ca_cmd == "list":
         if not pki.pki_dir(args.home).exists():
             raise ValueError("no PKI here yet: run init-pki first")
@@ -100,12 +100,16 @@ def _cmd_ca(args, getpass, input_fn, out) -> int: # Runs ca list / approve / ren
         out("\n".join(pending) if pending else "(no pending requests)")
         return 0
     if args.ca_cmd == "approve":                 # fail before the passphrase is typed
-        ca.check_approvable(args.home, args.user)
+        _, _, request_fp = ca.check_approvable(args.home, args.user)
+        out(f"Request fingerprint for {args.user}:")
+        out(f"  {request_fp}")
+        if input_fn(f"Does it match the one {args.user} gave you in person? [y/N] ").strip().lower() != "y":
+            raise ca.CAError("approval aborted: request fingerprint not confirmed")
     else:
         ca.check_renewable(args.home, args.user)
     sub_pass = getpass(f"Sub-CA passphrase ({HIDDEN}): ")
     if args.ca_cmd == "approve":
-        ca.approve(args.home, args.user, sub_pass)
+        ca.approve(args.home, args.user, sub_pass, request_fp)
         out(f"Approved {args.user}: sign and KEM certificates issued (valid 1 year).")
     else:
         ca.renew(args.home, args.user, sub_pass)
@@ -122,8 +126,10 @@ def _cmd_signup(args, getpass, input_fn, out) -> int: #  Asks for name, checks i
         out(f"  {fp}")
         return input_fn("Does it match the one the admin gave you? [y/N] ").strip().lower() == "y"
 
-    accounts.signup(args.home, user, password, confirm)
-    out(f"Account {user!r} created. Ask the admin to run: ca approve {user}")
+    request_fp = accounts.signup(args.home, user, password, confirm)
+    out(f"Account {user!r} created. Your request fingerprint (give it to the admin in person):")
+    out(f"  {request_fp}")
+    out(f"Then ask the admin to run: ca approve {user}")
     return 0
 
 

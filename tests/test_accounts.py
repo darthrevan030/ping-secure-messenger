@@ -8,7 +8,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
-from ping import accounts, auth, ca, pki, util
+from ping import accounts, auth, ca, keystore, pki, util
 
 
 def nothing_for(home, name):
@@ -19,7 +19,7 @@ def nothing_for(home, name):
 # ---------- sign-up ----------
 
 def test_signup_writes_files_and_request(env):
-    env.signup("alice")
+    request_fp = env.signup("alice")
     u = env.home / "users" / "alice"
     for f in ("account.json", "sign.key.json", "kem.key.json", "trust.json"):
         assert (u / f).exists()
@@ -30,13 +30,13 @@ def test_signup_writes_files_and_request(env):
     account = (u / "account.json").read_text()
     assert env.PASSWORD not in account
     assert set(json.loads(account)) == {"v", "user", "salt", "verifier"}
-    session = env_login_after_approval(env, "alice")
+    session = env_login_after_approval(env, "alice", request_fp)
     assert session.k_file.hex() not in account
     assert csr.public_key() == session.keys.sign_priv.public_key()
 
 
-def env_login_after_approval(env, name):
-    ca.approve(env.home, name, env.SUB_PASS)
+def env_login_after_approval(env, name, request_fp):
+    ca.approve(env.home, name, env.SUB_PASS, request_fp)
     return accounts.login(env.home, name, env.PASSWORD)
 
 
@@ -91,9 +91,20 @@ def test_signup_failure_midway_releases_the_name(env, monkeypatch):
 # ---------- login ----------
 
 def test_login_before_approval_is_pending(env):
-    env.signup("alice")
-    with pytest.raises(accounts.PendingApproval):
+    request_fp = env.signup("alice")
+    with pytest.raises(accounts.PendingApproval, match=request_fp):     # shown again if it was lost
         accounts.login(env.home, "alice", env.PASSWORD)
+
+
+def test_pending_login_shows_the_users_own_keys_not_the_request_file(env):
+    """A swapped request must not change the fingerprint alice reads to the admin."""
+    request_fp = env.signup("alice")
+    mallory = keystore.generate_user_keys()
+    fake = ca.build_request("alice", mallory.sign_priv, mallory.kem_priv.public_key())
+    ca.request_path(env.home, "alice").write_text(json.dumps(fake))
+    with pytest.raises(accounts.PendingApproval, match=request_fp):
+        accounts.login(env.home, "alice", env.PASSWORD)
+    assert ca.check_approvable(env.home, "alice")[2] != request_fp      # what the admin would see
 
 
 def test_login_returns_working_session(env):
@@ -189,8 +200,7 @@ def test_trace_and_logs_never_contain_secrets(env, capsys, caplog):
     caplog.set_level(logging.DEBUG)
     util.set_trace(True)
     try:
-        env.signup("alice")
-        ca.approve(env.home, "alice", env.SUB_PASS)
+        ca.approve(env.home, "alice", env.SUB_PASS, env.signup("alice"))
         s = accounts.login(env.home, "alice", env.PASSWORD)
     finally:
         util.set_trace(False)

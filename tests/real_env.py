@@ -22,15 +22,16 @@ class RealEnv:
         self.rogue = pki.create_sub(*pki.create_root())
 
     def signup(self, name, password=None):
-        accounts.signup(self.home, name, password or self.PASSWORD, lambda fp: fp == self.root_fp)
+        """Returns the request fingerprint."""
+        return accounts.signup(self.home, name, password or self.PASSWORD, lambda fp: fp == self.root_fp)
 
     def add_user(self, name, password=None, *, issuer=None):
         """Sign up, approve and log in: returns the user's keystore.Session.
 
         issuer=env.rogue then replaces both certificates with ones the rogue Sub-CA issued
         for the same keys (the session still pins the real Root)."""
-        self.signup(name, password)
-        ca.approve(self.home, name, self.SUB_PASS)
+        request_fp = self.signup(name, password)
+        ca.approve(self.home, name, self.SUB_PASS, request_fp)
         session = accounts.login(self.home, name, password or self.PASSWORD)
         if issuer is not None:
             sub_key, sub_cert = issuer

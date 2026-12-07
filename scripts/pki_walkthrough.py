@@ -45,15 +45,18 @@ def setup():
     PIN_FILE.write_text(root_fp)
     print(f"Root fingerprint (pinned): {root_fp}")
 
+    request_fps = {}                            # what each user would read to the admin
     for user in USERS:
         sign_key = mldsa.MLDSA65PrivateKey.generate()
         kem_key = mlkem.MLKEM768PrivateKey.generate()
         request = ca.build_request(user, sign_key, kem_key.public_key())
         util.create_exclusive(ca.request_path(HOME, user), json.dumps(request).encode())
-        print(f"Request written: requests/{user}.json")
+        request_fps[user] = ca.request_fingerprint(user, util.spki(sign_key.public_key()),
+                                                   util.spki(kem_key.public_key()))
+        print(f"Request written: requests/{user}.json (fingerprint {request_fps[user]})")
     print(f"Pending: {ca.list_pending(HOME)}")
     for user in USERS:
-        ca.approve(HOME, user, sub_pw)
+        ca.approve(HOME, user, sub_pw, request_fps[user])
         print(f"Approved {user}: certs/{user}/sign.crt.pem and kem.crt.pem")
     print(f"Pending now: {ca.list_pending(HOME)}")
     print("\nNext: `show` to look inside, `check` to verify.")

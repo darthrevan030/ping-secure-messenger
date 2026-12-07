@@ -1,5 +1,7 @@
 import datetime as dt
 import io
+import json
+import re
 import secrets
 import shutil
 import sys
@@ -7,7 +9,7 @@ import sys
 import pytest
 from cryptography.hazmat.primitives import serialization as ser
 
-from ping import cli, messaging, util
+from ping import ca, cli, keystore, messaging, util
 
 
 class Script:
@@ -54,7 +56,7 @@ def world(tmp_home):
     for u in ("alice", "bobby"):
         code, s = run(tmp_home, ["signup"], [w["pw"], w["pw"]], [u, "y"])
         assert code == 0, s.text
-        code, s = run(tmp_home, ["ca", "approve", u], [w["sub"]])
+        code, s = run(tmp_home, ["ca", "approve", u], [w["sub"]], ["y"])
         assert code == 0, s.text
     return w
 
@@ -199,7 +201,7 @@ def test_repl_runs_the_whole_flow_in_one_session(tmp_home):
     code, out = run(tmp_home, [], [r, r, s, s, pw, pw, pw, pw, s, s, pw, pw], [
         "init-pki",
         "signup", "alice", "y", "signup", "bobby", "y",
-        "ca list", "ca approve alice", "ca approve bobby",
+        "ca list", "ca approve alice", "y", "ca approve bobby", "y",
         "login", "alice", "open bobby", "hi from the repl", "/back", "logout",
         "login", "bobby", "open alice", "/back", "logout",
         "quit", "this line is never read",
@@ -281,6 +283,49 @@ def test_ca_approve_checks_before_asking_the_passphrase(world, tmp_path):
         assert s.asked == []
 
 
+def test_ca_approve_shows_the_fingerprint_the_user_got_at_signup(world):
+    h = world["home"]
+    _, s = run(h, ["signup"], [world["pw"], world["pw"]], ["carol", "y"])
+    request_fp = s.lines[-2].strip()
+    assert re.fullmatch(r"[0-9a-f]{64}", request_fp)
+    for answer in ("n", ""):                                  # the default is no
+        code, s = run(h, ["ca", "approve", "carol"], inputs=[answer])
+        assert code == 1 and "not confirmed" in s.text
+        assert f"  {request_fp}" in s.lines
+        assert s.asked == [] and not (h / "certs" / "carol").exists()
+    code, s = run(h, ["ca", "approve", "carol"], [world["sub"]], ["y"])
+    assert code == 0 and "Approved carol" in s.text
+
+
+def test_ca_approve_checks_the_whole_request_before_asking_anything(world):
+    h = world["home"]
+    run(h, ["signup"], [world["pw"], world["pw"]], ["carol", "y"])
+    path = ca.request_path(h, "carol")
+    req = json.loads(path.read_text())
+    req["bind"] = util.b64e(bytes(3309))
+    path.write_text(json.dumps(req))
+    code, s = run(h, ["ca", "approve", "carol"])
+    assert code == 1 and s.lines == ["error: KEM binding signature is invalid"]
+    assert s.asked == []
+
+
+def test_ca_approve_refuses_a_request_swapped_at_the_passphrase_prompt(world):
+    h = world["home"]
+    run(h, ["signup"], [world["pw"], world["pw"]], ["carol", "y"])
+    mallory = keystore.generate_user_keys()
+    fake = ca.build_request("carol", mallory.sign_priv, mallory.kem_priv.public_key())
+    s = Script(inputs=["y"])
+
+    def swap_then_answer(prompt=""):
+        ca.request_path(h, "carol").write_text(json.dumps(fake))
+        return world["sub"]
+
+    code = cli.main(["--home", str(h), "ca", "approve", "carol"],
+                    getpass=swap_then_answer, input_fn=s.input_fn, out=s.out)
+    assert code == 1 and "does not match the confirmed fingerprint" in s.text
+    assert not (h / "certs" / "carol").exists()
+
+
 def test_ca_renew_checks_before_asking_the_passphrase(world, tmp_path):
     for home, user, text in ((world["home"], "nobody", "no certificates to renew"),
                              (tmp_path / "empty", "alice", "no PKI here yet")):
@@ -324,7 +369,7 @@ def test_ca_without_subcommand_has_a_readable_error(world):
 
 def test_every_password_prompt_says_typing_is_hidden(world):
     _, s = run(world["home"], ["signup"], [world["pw"], world["pw"]], ["carol", "y"])
-    _, s2 = run(world["home"], ["ca", "approve", "carol"], [world["sub"]])
+    _, s2 = run(world["home"], ["ca", "approve", "carol"], [world["sub"]], ["y"])
     _, s3 = run(world["home"], ["login"], [world["pw"]], ["carol", "logout"])
     prompts = s.asked + s2.asked + s3.asked
     assert len(prompts) == 4

@@ -39,11 +39,12 @@ class CertificateProblem(Exception): # Your own certificates do not verify (expi
 
 # ---------- sign-up ----------
 
-def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], bool]) -> None: # Creates an account: checks name, derives K_auth and K_file from password
+def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], bool]) -> str: # Creates an account: checks name, derives K_auth and K_file from password
     # Generates ML-DSA and ML-KEM keys and stores them encrypted, pins Root (If fingerprint has been confirmed) and swrites the request for the CA last.
     # If something fails, deletes everything it created, so the name is free again.  
-    """Create the account and the certification request. Raises ValueError (bad input,
-    name taken, no PKI) or RuntimeError (sign-up aborted at the fingerprint prompt)."""
+    """Create the account and the certification request. Returns the request fingerprint, which
+    the user gives to the admin. Raises ValueError (bad input, name taken, no PKI) or
+    RuntimeError (sign-up aborted at the fingerprint prompt)."""
     home = Path(home)
     user = check_signup(home, username)
     auth.check_password_policy(password)
@@ -86,6 +87,8 @@ def signup(home, username: str, password: str, confirm_root_fp: Callable[[str], 
     except BaseException:
         shutil.rmtree(udir, ignore_errors=True)    # release the name: no half-created accounts
         raise
+    # From the keys in memory, never from the request file: that one can be replaced.
+    return ca.request_fingerprint(user, keys.sign_pub_der, keys.kem_pub_der)
 
 
 def check_signup(home, username: str) -> str: # What can be checked before asking for the password: valid username, PKI already existing and name to be valid to use (not taken yet)
@@ -140,7 +143,9 @@ def login(home, username: str, password: str) -> keystore.Session: # Checks the 
     try:
         certs = {p: pki.load_cert(home, user, p) for p in pki.PURPOSES}
     except FileNotFoundError:
-        raise PendingApproval("your account is waiting for the CA to approve it") from None
+        fp = ca.request_fingerprint(user, keys.sign_pub_der, keys.kem_pub_der)
+        raise PendingApproval("your account is waiting for the CA to approve it "
+                              f"(request fingerprint for the admin: {fp})") from None
 
     # 4. They must verify against MY pinned Root and certify MY keys.
     at = util.now()

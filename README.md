@@ -60,7 +60,10 @@ Type help for the commands, quit to leave.
 ping> ca list
 alice
 ping> ca approve alice
-Sub-CA passphrase:
+Request fingerprint for alice:
+  3f1c…
+Does it match the one alice gave you in person? [y/N] y
+Sub-CA passphrase (typing is hidden):
 Approved alice: sign and KEM certificates issued (valid 1 year).
 ping> quit
 ```
@@ -75,7 +78,7 @@ uv run python -m ping ca approve alice
 uv run python -m ping ca renew alice        # fresh certificates for the same keys
 
 # Users
-uv run python -m ping signup                # then wait for `ca approve`
+uv run python -m ping signup                # give the admin the request fingerprint it prints
 uv run python -m ping login                 # menu: chats, open <peer>, fingerprints, logout
 ```
 
@@ -176,7 +179,7 @@ possible extension.
 **Domain separation.** Every signature uses ML-DSA's context parameter (`ping/v1/envelope` for
 messages, `ping/v1/kem-bind` for the key binding), so a signature made for one purpose is
 rejected for any other. Every hash and key derivation input starts with its own label
-(`ping/auth`, `ping/keyfile`, `ping/login-v1`, `ping/v1/dem`, `ping/v1/pt`).
+(`ping/auth`, `ping/keyfile`, `ping/login-v1`, `ping/v1/dem`, `ping/v1/pt`, `ping/v1/request`).
 
 ### PKI
 
@@ -199,8 +202,15 @@ graph TD
 - **Sign-up** writes a request with a CSR signed by the user's signing key, the KEM public key,
   and a *binding*: a signature over the username and the KEM key's fingerprint. It ties the KEM
   key to the signing key's owner.
+- **Request fingerprint.** A valid request proves that whoever wrote it holds the signing key, not
+  who they are, and `requests/` is in the shared folder: anyone could replace Alice's request with
+  one for their own keys. So sign-up prints SHA-256(`ping/v1/request` ‖ username, signing key
+  fingerprint, KEM key fingerprint), computed from the keys in memory. Alice gives it to the admin
+  in person, `ca approve` shows the fingerprint of the request on disk, and the admin confirms they
+  match. Approval reads the file again and refuses if it no longer has the confirmed fingerprint.
 - **`ca approve`** checks the CSR signature, that the CSR names the user, that the KEM key is
-  ML-KEM-768, the binding, and that the name has no certificates yet. **The CA builds each
+  ML-KEM-768, the binding, that the name has no certificates yet, and the confirmed request
+  fingerprint, all before the Sub-CA key is opened. **The CA builds each
   certificate itself**: it ignores anything requested in the CSR and sets the subject, the SAN
   `ping:user:<name>`, KeyUsage and BasicConstraints. Both certificates are written to a temporary
   folder that is renamed into place, so an approval is all or nothing.
@@ -322,6 +332,8 @@ and saying why; and both participants always see the same text.
 
 - Metadata: folder names and file times show who talks to whom, and when.
 - A stolen Sub-CA key plus its passphrase can certify fake keys; there is no revocation list.
+- An admin who confirms a request fingerprint without checking it with the user, or a user who
+  confirms the Root fingerprint without checking it with the admin.
 - Offline password guessing against a stolen key file: Scrypt only slows it down.
 - No forward secrecy: a stolen KEM key plus the password decrypts that user's past messages.
 - No proof that a user holds their KEM private key. The binding ties the KEM key to the signing
