@@ -712,8 +712,9 @@ Each attack tests one part of the design (Table~\ref{tab:attacks}).
 Ping protects the content of messages and who wrote them, but some things are out of its scope. We prefer to say them clearly:
 
 \begin{itemize}
-  \item \textbf{Metadata is visible.} Anyone who can read the shared folder sees who talks to whom, when, and roughly how long each message is (the header is signed but not encrypted, and the file names show the conversation).
-  \item \textbf{No revocation.} There is no CRL or OCSP. If a user's key is stolen, the only protection is the one-year expiry; the admin cannot cancel a certificate earlier.
+  \item \textbf{The fingerprints depend on people.} If a user accepts the Root fingerprint, or the admin accepts a request fingerprint, without really comparing it, an attacker can get in at that moment.
+  \item \textbf{Metadata is visible.} Anyone who can read the shared folder sees who talks to whom, when, and roughly how long each message is (the header is signed but not encrypted, and the folder names show the conversation).
+  \item \textbf{No revocation.} There is no CRL or OCSP. If a user's key is stolen, the only protection is the one-year expiry; the admin cannot cancel a certificate earlier. With the Sub-CA key and its passphrase, an attacker could certify fake keys until the Sub-CA certificate expires.
   \item \textbf{No forward secrecy.} Each message is encrypted to the reader's long-term ML-KEM key. If that key and the password are stolen later, old messages can be decrypted. Signal-style protocols avoid this with keys that change on every message, but that is much more complex.
   \item \textbf{No proof of possession for the KEM key.} The binding proves that the owner of the ML-DSA key chose this ML-KEM key, not that they hold its private part. A user could only harm themselves with this (they would not be able to read their own messages).
   \item \textbf{Deletion cannot be prevented.} An attacker with write access to the folder can delete messages. Sequence numbers make it visible in most cases (Section~\ref{sec:seq}), but they cannot bring the message back.
@@ -739,7 +740,7 @@ Ping covers all the parts of the project with post-quantum algorithms: password 
 
 % =========================================================================
 % References are numbered in order of first citation (IEEE style).
-\begin{thebibliography}{3}
+\begin{thebibliography}{4}
 
 \bibitem{fips204}
 National Institute of Standards and Technology, \textit{Module-Lattice-Based Digital Signature Standard}, FIPS PUB 204, Aug. 2024. doi: 10.6028/NIST.FIPS.204. \url{https://doi.org/10.6028/NIST.FIPS.204}
@@ -749,6 +750,9 @@ National Institute of Standards and Technology, \textit{Module-Lattice-Based Key
 
 \bibitem{pyca}
 Python Cryptographic Authority, ``cryptography,'' version 50. [Online]. Available: \url{https://cryptography.io}
+
+\bibitem{rfc9881}
+J. Massimo, P. Kampanakis, S. Turner, and B. E. Westerbaan, ``Internet X.509 Public Key Infrastructure -- Algorithm identifiers for the Module-Lattice-Based Digital Signature Algorithm (ML-DSA),'' IETF RFC 9881, Oct. 2025. \url{https://www.rfc-editor.org/info/rfc9881}
 
 \end{thebibliography}
 
