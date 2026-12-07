@@ -150,9 +150,9 @@ The following is out of scope, and we say it openly:
 \begin{itemize}
   \item \textbf{Metadata:} folder names and file times show who talks to whom, and when.
   \item \textbf{A stolen Sub-CA:} with the Sub-CA key and its passphrase, an attacker could certify fake keys. There is no revocation list.
-  \item \textbf{Offline guessing:} if a key file is stolen, Scrypt makes guessing the password slow, but not impossible.
+  \item \textbf{Offline guessing:} our attacker can copy the encrypted key files and try passwords on their own machine. Scrypt makes this slow, but not impossible.
   \item \textbf{No forward secrecy:} a stolen KEM key plus the password decrypts that user's past messages.
-  \item \textbf{Deleting messages:} we cannot stop it without copies elsewhere, but signed sequence numbers show when one is missing (Section~\ref{sec:signatures}).
+  \item \textbf{Deleting messages:} we cannot stop it without copies elsewhere, but signed sequence numbers show in most cases when one is missing (Section~\ref{sec:seq}).
   \item \textbf{Memory:} Python cannot reliably wipe secrets from memory.
 \end{itemize}
 
